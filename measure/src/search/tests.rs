@@ -161,6 +161,9 @@ mod given_a_command_whose_searcher_reads_no_files {
             "cat <<'EOF' | sort | rg foo\nx\nEOF",
             "cat f | (rg foo)",
             "{ rg foo; } < list.txt",
+            "cat f | while read l; do rg plan; done",
+            "while read l; do rg plan; done < f",
+            "cat f | { ! rg plan; }",
             "grep -d skip foo",
         ];
 
@@ -192,6 +195,10 @@ mod given_a_command_whose_searcher_reads_the_tree_unnamed {
             ("grep --directories=recurse plan", Pattern::Identifier),
             ("(cd x && rg plan) | head", Pattern::Identifier),
             ("a && rg plan", Pattern::Identifier),
+            (
+                "cat > f <<'EOF' && rg plan | head\nx\nEOF",
+                Pattern::Identifier,
+            ),
         ];
 
         for (command, pattern) in rows {

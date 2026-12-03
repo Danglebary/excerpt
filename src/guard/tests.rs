@@ -834,6 +834,39 @@ mod given_a_command_line {
     }
 
     #[test]
+    fn when_split_after_a_heredoc_and_a_list_operator_leading_a_pipeline_then_only_its_later_stages_are_piped()
+     {
+        assert_split(&[
+            (
+                "cat > f <<'EOF' && rg foo | head\nx\nEOF",
+                vec![
+                    redirected("cat", &[]),
+                    inherited("rg", &[Some("foo")]),
+                    piped("head", &[]),
+                ],
+            ),
+            (
+                "cat > f <<'EOF' || rg foo | head\nx\nEOF",
+                vec![
+                    redirected("cat", &[]),
+                    inherited("rg", &[Some("foo")]),
+                    piped("head", &[]),
+                ],
+            ),
+            (
+                "cat <<'EOF' && rg a | head && rg b | wc\nx\nEOF",
+                vec![
+                    redirected("cat", &[]),
+                    inherited("rg", &[Some("a")]),
+                    piped("head", &[]),
+                    inherited("rg", &[Some("b")]),
+                    piped("wc", &[]),
+                ],
+            ),
+        ]);
+    }
+
+    #[test]
     fn when_split_inside_a_group_then_the_groups_pipe_or_redirect_reaches_it() {
         assert_split(&[
             (
@@ -869,6 +902,103 @@ mod given_a_command_line {
                 piped("head", &[]),
             ],
         )]);
+    }
+
+    #[test]
+    fn when_split_inside_a_loop_a_condition_or_a_negation_then_its_pipe_or_redirect_reaches_it() {
+        assert_split(&[
+            (
+                "cat f | while read l; do rg \"$l\"; done",
+                vec![
+                    inherited("cat", &[Some("f")]),
+                    piped("read", &[Some("l")]),
+                    piped("rg", &[None]),
+                ],
+            ),
+            (
+                "while read l; do rg \"$l\"; done < f",
+                vec![redirected("read", &[Some("l")]), redirected("rg", &[None])],
+            ),
+            (
+                "cat f | until rg a; do rg b; done",
+                vec![
+                    inherited("cat", &[Some("f")]),
+                    piped("rg", &[Some("a")]),
+                    piped("rg", &[Some("b")]),
+                ],
+            ),
+            (
+                "cat f | for x in a; do rg x; done",
+                vec![inherited("cat", &[Some("f")]), piped("rg", &[Some("x")])],
+            ),
+            (
+                "cat f | for ((i=0;i<3;i++)); do rg x; done",
+                vec![inherited("cat", &[Some("f")]), piped("rg", &[Some("x")])],
+            ),
+            (
+                "cat f | if a; then rg b; elif c; then rg d; else rg e; fi",
+                vec![
+                    inherited("cat", &[Some("f")]),
+                    piped("a", &[]),
+                    piped("rg", &[Some("b")]),
+                    piped("c", &[]),
+                    piped("rg", &[Some("d")]),
+                    piped("rg", &[Some("e")]),
+                ],
+            ),
+            (
+                "case x in a) rg a;; esac < f",
+                vec![redirected("rg", &[Some("a")])],
+            ),
+            (
+                "cat f | { ! rg a; }",
+                vec![inherited("cat", &[Some("f")]), piped("rg", &[Some("a")])],
+            ),
+            ("! rg a < f", vec![redirected("rg", &[Some("a")])]),
+            (
+                "while read l; do a | rg x; done < f",
+                vec![
+                    redirected("read", &[Some("l")]),
+                    redirected("a", &[]),
+                    piped("rg", &[Some("x")]),
+                ],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_first_in_a_loop_leading_a_pipeline_then_it_is_inherited() {
+        assert_split(&[(
+            "while read l; do rg x; done | head",
+            vec![
+                inherited("read", &[Some("l")]),
+                inherited("rg", &[Some("x")]),
+                piped("head", &[]),
+            ],
+        )]);
+    }
+
+    #[test]
+    fn when_split_inside_a_substitution_inside_a_loop_then_it_is_inherited() {
+        assert_split(&[
+            (
+                "cat f | while read l; do echo $(rg x); done",
+                vec![
+                    inherited("cat", &[Some("f")]),
+                    piped("read", &[Some("l")]),
+                    piped("echo", &[None]),
+                    inherited("rg", &[Some("x")]),
+                ],
+            ),
+            (
+                "while read l; do diff <(rg x) b; done < f",
+                vec![
+                    redirected("read", &[Some("l")]),
+                    redirected("diff", &[None, Some("b")]),
+                    inherited("rg", &[Some("x")]),
+                ],
+            ),
+        ]);
     }
 
     #[test]

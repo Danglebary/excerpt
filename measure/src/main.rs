@@ -34,6 +34,12 @@ struct Read {
     passed_over: PassedOver,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadOptions {
+    window: Window,
+    search_facts: SearchFacts,
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let code = match cli::parse_arguments(&arguments) {
@@ -63,14 +69,16 @@ fn run(request: &Request) -> u8 {
 fn measure(projects: &Path, request: &Request) -> Result<Measured, String> {
     let folders = store::folders(projects).map_err(|fault| report::store_fault(&fault))?;
     let mut tally = Tally::new(request.measure);
-    let search_facts = search_facts_of(request.measure);
+    let options = ReadOptions {
+        window: request.window,
+        search_facts: search_facts_of(request.measure),
+    };
     let mut passed_over = PassedOver::default();
     for folder in &folders {
         let transcripts =
             store::transcripts_in(folder).map_err(|fault| report::store_fault(&fault))?;
         for found in &transcripts {
-            let read =
-                read_transcript(found, request.window, search_facts).map_err(report::full)?;
+            let read = read_transcript(found, options).map_err(report::full)?;
             tally.take(found, &read.facts).map_err(report::full)?;
             passed_over = passed_over.plus(&read.passed_over);
         }
@@ -78,12 +86,12 @@ fn measure(projects: &Path, request: &Request) -> Result<Measured, String> {
     Ok(Measured { tally, passed_over })
 }
 
-fn read_transcript(found: &Found, window: Window, search_facts: SearchFacts) -> Result<Read, Full> {
+fn read_transcript(found: &Found, options: ReadOptions) -> Result<Read, Full> {
     let unread = PassedOver {
         transcripts_unread: 1,
         ..PassedOver::default()
     };
-    if !written_since(found, window) {
+    if !written_since(found, options.window) {
         let passed_over = PassedOver::default();
         return Ok(Read {
             facts: Facts::default(),
@@ -96,7 +104,7 @@ fn read_transcript(found: &Found, window: Window, search_facts: SearchFacts) -> 
             passed_over: unread,
         });
     };
-    let mut fold = Fold::new(window, search_facts);
+    let mut fold = Fold::new(options.window, options.search_facts);
     let mut passed_over = PassedOver::default();
     for _ in 0..=LINES_PER_TRANSCRIPT_MAX {
         let met = match lines.next_piece() {
