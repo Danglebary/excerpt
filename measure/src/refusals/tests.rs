@@ -26,6 +26,7 @@ fn commands(refused: &[bool]) -> Facts {
             })
             .collect(),
         reads: Vec::new(),
+        searches: Vec::new(),
         unheld: 0,
     }
 }
