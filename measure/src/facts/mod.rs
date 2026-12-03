@@ -81,13 +81,19 @@ pub struct SearchCall {
 pub enum Next {
     Show,
     Outline,
-    RangeRead,
+    ShellRead,
     Search,
     ReadRanged,
     ReadWhole,
     Edit,
     Other,
     NoCall,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchFacts {
+    Held,
+    Skipped,
 }
 
 /// What a Read's result holds.
@@ -122,6 +128,7 @@ struct PendingSearch {
 /// Folds one transcript's lines, in order, into its facts.
 pub struct Fold {
     window: Window,
+    search_facts: SearchFacts,
     pairing: Pairing,
     /// Each model call's place among the transcript's model calls, by its message id.
     ordinals: HashMap<String, usize>,
@@ -136,11 +143,11 @@ pub struct Fold {
 }
 
 impl Fold {
-    /// A fold counting the calls `window` holds, having taken no line.
     #[must_use]
-    pub fn new(window: Window) -> Self {
+    pub fn new(window: Window, search_facts: SearchFacts) -> Self {
         Self {
             window,
+            search_facts,
             pairing: Pairing::new(),
             ordinals: HashMap::new(),
             read_ordinals: HashMap::new(),
@@ -170,9 +177,6 @@ impl Fold {
         }
     }
 
-    /// The facts of every line taken, each Read's later calls counted to the transcript's
-    /// end.
-    ///
     /// # Panics
     ///
     /// When a Read's call stands outside the transcript's model calls, or a search awaiting
@@ -218,6 +222,9 @@ impl Fold {
             searches.len() <= FACTS_PER_TRANSCRIPT_MAX,
             "the searches held stay within the facts bound"
         );
+        if self.search_facts == SearchFacts::Skipped {
+            assert!(searches.is_empty(), "a fold skipping searches holds none");
+        }
         Facts {
             commands: self.commands,
             reads,
@@ -226,7 +233,6 @@ impl Fold {
         }
     }
 
-    /// Holds each call the record makes that a measure counts until its result arrives.
     fn take_calls(&mut self, assistant: &Assistant) {
         let ordinal = self.ordinal_of(&assistant.message_id);
         for call in calls_of(assistant) {
@@ -249,7 +255,10 @@ impl Fold {
         let counted_as = counted(&call.tool_use);
         let is_read = matches!(counted_as, Some(Counted::Read));
         let is_counted = counted_as.is_some();
-        let search = search_in(&call.tool_use);
+        let search = match self.search_facts {
+            SearchFacts::Held => search_in(&call.tool_use),
+            SearchFacts::Skipped => None,
+        };
         if is_read {
             assert!(search.is_none(), "a Read is no search");
         }
@@ -278,6 +287,12 @@ impl Fold {
             self.awaiting_searches.len() <= CALLS_AWAITING_MAX,
             "the searches awaiting stop at the pairing's bound"
         );
+        if self.search_facts == SearchFacts::Skipped {
+            assert!(
+                self.awaiting_searches.is_empty(),
+                "a fold skipping searches awaits none"
+            );
+        }
     }
 
     fn decide_searches(&mut self, tool_use: &ToolUse, ordinal: usize) {
@@ -315,7 +330,6 @@ impl Fold {
         );
     }
 
-    /// Pairs each result the record holds with the call it returns from.
     fn take_results(&mut self, user: &User) -> Result<(), Full> {
         for result in results_of(user) {
             if let Completed::Paired(paired) = self.pairing.complete(result) {
@@ -350,7 +364,6 @@ impl Fold {
         adding
     }
 
-    /// Keeps a counted call and what its result came to.
     fn take_paired(&mut self, paired: Paired) {
         let tool_use = paired.call.tool_use;
         let search = self.awaiting_searches.remove(&tool_use.id);
@@ -450,7 +463,7 @@ fn next_of(tool_use: &ToolUse) -> Next {
         _ => Next::Other,
     };
     match next {
-        Next::Show | Next::Outline | Next::RangeRead | Next::Search => {
+        Next::Show | Next::Outline | Next::ShellRead | Next::Search => {
             assert_eq!(tool_use.name, BASH_TOOL, "only a Bash call runs a command");
         }
         Next::ReadRanged | Next::ReadWhole => {
@@ -475,7 +488,7 @@ fn next_of_command(command: &str) -> Next {
     } else if outlines {
         Next::Outline
     } else if let Verdict::Deny(_) = verdict(command) {
-        Next::RangeRead
+        Next::ShellRead
     } else if search_of(command).is_some() {
         Next::Search
     } else {

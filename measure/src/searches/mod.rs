@@ -46,7 +46,7 @@ impl Next {
         match self {
             Self::Show => "excerpt show",
             Self::Outline => "excerpt outline",
-            Self::RangeRead => "range read",
+            Self::ShellRead => "shell read",
             Self::Search => "search",
             Self::ReadRanged => "Read range",
             Self::ReadWhole => "Read whole",

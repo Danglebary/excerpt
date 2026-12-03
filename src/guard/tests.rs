@@ -642,6 +642,14 @@ mod given_a_command_line {
         }
     }
 
+    fn null_device(program: &str, arguments: &[Option<&str>]) -> SimpleCommand {
+        SimpleCommand {
+            program: program.to_owned(),
+            arguments: owned(arguments),
+            standard_input: StandardInput::NullDevice,
+        }
+    }
+
     fn owned(arguments: &[Option<&str>]) -> Vec<Option<String>> {
         arguments
             .iter()
@@ -756,6 +764,141 @@ mod given_a_command_line {
             (
                 "rg plan src 2> errors.txt",
                 vec![inherited("rg", &[Some("plan"), Some("src")])],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_reading_the_null_device_then_its_standard_input_is_the_null_device() {
+        assert_split(&[
+            (
+                "rg foo < /dev/null",
+                vec![null_device("rg", &[Some("foo")])],
+            ),
+            (
+                "grep -r foo 0</dev/null",
+                vec![null_device("grep", &[Some("-r"), Some("foo")])],
+            ),
+            (
+                "rg foo < /dev/null < list.txt",
+                vec![redirected("rg", &[Some("foo")])],
+            ),
+            (
+                "rg foo < list.txt < /dev/null",
+                vec![null_device("rg", &[Some("foo")])],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_after_a_heredoc_leading_a_pipeline_then_each_later_stage_is_piped() {
+        assert_split(&[
+            (
+                "python3 - <<'EOF' | rg error\nprint(1)\nEOF",
+                vec![redirected("python3", &[]), piped("rg", &[Some("error")])],
+            ),
+            (
+                "cat <<'EOF' | rg -n 'fn \\w+'\nx\nEOF",
+                vec![
+                    redirected("cat", &[]),
+                    piped("rg", &[Some("-n"), Some("fn \\w+")]),
+                ],
+            ),
+            (
+                "cat <<'EOF' | sort | rg foo\nx\nEOF",
+                vec![
+                    redirected("cat", &[]),
+                    piped("sort", &[]),
+                    piped("rg", &[Some("foo")]),
+                ],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_after_a_heredoc_and_a_list_operator_then_the_later_command_is_inherited() {
+        assert_split(&[
+            (
+                "cat <<'EOF' && rg foo\nx\nEOF",
+                vec![redirected("cat", &[]), inherited("rg", &[Some("foo")])],
+            ),
+            (
+                "cat <<'EOF' | rg a && rg b\nx\nEOF",
+                vec![
+                    redirected("cat", &[]),
+                    piped("rg", &[Some("a")]),
+                    inherited("rg", &[Some("b")]),
+                ],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_inside_a_group_then_the_groups_pipe_or_redirect_reaches_it() {
+        assert_split(&[
+            (
+                "cat f | (rg foo)",
+                vec![inherited("cat", &[Some("f")]), piped("rg", &[Some("foo")])],
+            ),
+            (
+                "{ rg foo; } < list.txt",
+                vec![redirected("rg", &[Some("foo")])],
+            ),
+            (
+                "cat f | (a && rg foo)",
+                vec![
+                    inherited("cat", &[Some("f")]),
+                    piped("a", &[]),
+                    piped("rg", &[Some("foo")]),
+                ],
+            ),
+            (
+                "{ a | b; } < f",
+                vec![redirected("a", &[]), piped("b", &[])],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_first_in_a_group_leading_a_pipeline_then_it_is_inherited() {
+        assert_split(&[(
+            "(cd x && rg foo) | head",
+            vec![
+                inherited("cd", &[Some("x")]),
+                inherited("rg", &[Some("foo")]),
+                piped("head", &[]),
+            ],
+        )]);
+    }
+
+    #[test]
+    fn when_split_under_a_redirect_hung_on_a_list_or_a_pipeline_then_only_its_last_command_reads_it()
+     {
+        assert_split(&[
+            (
+                "a && rg foo < f",
+                vec![inherited("a", &[]), redirected("rg", &[Some("foo")])],
+            ),
+            (
+                "a | rg foo < f",
+                vec![inherited("a", &[]), redirected("rg", &[Some("foo")])],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_with_a_descriptor_against_its_redirect_then_the_descriptor_is_no_argument() {
+        assert_split(&[
+            ("rg foo 0< list.txt", vec![redirected("rg", &[Some("foo")])]),
+            ("rg foo 0<<< x", vec![redirected("rg", &[Some("foo")])]),
+            (
+                "rg foo 0< list.txt > out.txt",
+                vec![redirected("rg", &[Some("foo")])],
+            ),
+            ("rg foo 2<<< x", vec![inherited("rg", &[Some("foo")])]),
+            (
+                "rg foo 0 < list.txt",
+                vec![redirected("rg", &[Some("foo"), Some("0")])],
             ),
         ]);
     }

@@ -53,7 +53,7 @@ mod given_the_words_of_a_search {
 
     #[test]
     fn when_read_then_its_patterns_and_paths_are_named() {
-        let rows: [(Searcher, &str, &str, &str); 35] = [
+        let rows: [(Searcher, &str, &str, &str); 37] = [
             (Searcher::Rg, "foo src", "foo", "src"),
             (Searcher::Rg, "foo", "foo", ""),
             (
@@ -68,6 +68,8 @@ mod given_the_words_of_a_search {
             (Searcher::Rg, "--regexp foo src", "foo", "src"),
             (Searcher::Rg, "-ne foo src", "foo", "src"),
             (Searcher::Rg, "-e -foo src", "-foo", "src"),
+            (Searcher::Rg, "-ne-foo src", "-foo", "src"),
+            (Searcher::Grep, "-e-foo src", "-foo", "src"),
             (Searcher::Rg, "-A 3 foo src", "foo", "src"),
             (Searcher::Rg, "-nC3 foo src", "foo", "src"),
             (Searcher::Rg, "-g *.rs foo src", "foo", "src"),
@@ -118,17 +120,17 @@ mod given_a_run_of_short_flags_holding_a_dash {
     use super::*;
 
     #[test]
-    fn when_read_then_the_dash_is_read_as_a_flag() {
+    fn when_read_then_no_search_is_named() {
         let rows = [
-            (Searcher::Grep, "-rw-r--r--", "", ""),
-            (Searcher::Grep, "-rn -Wl,-rpath .", ".", ""),
-            (Searcher::Grep, "-1-", "", ""),
-            (Searcher::Rg, "-n- foo src", "foo", "src"),
+            (Searcher::Grep, "-rw-r--r--"),
+            (Searcher::Grep, "-rn -Wl,-rpath ."),
+            (Searcher::Grep, "-1-"),
+            (Searcher::Rg, "-n- foo src"),
+            (Searcher::Rg, "foo -n-"),
         ];
 
-        for (searcher, line, patterns, paths) in rows {
-            let expected = (arguments(patterns), arguments(paths));
-            assert_eq!(named(searcher, line), expected, "{line}");
+        for (searcher, line) in rows {
+            assert_eq!(read_line(searcher, line), None, "{line}");
         }
     }
 }
@@ -190,6 +192,15 @@ mod given_the_flags_of_a_search {
             (Searcher::Grep, "-nr foo", true),
             (Searcher::Grep, "--recursive foo", true),
             (Searcher::Grep, "--dereference-recursive foo", true),
+            (Searcher::Grep, "-d recurse foo", true),
+            (Searcher::Grep, "-drecurse foo", true),
+            (Searcher::Grep, "-nd recurse foo", true),
+            (Searcher::Grep, "--directories=recurse foo", true),
+            (Searcher::Grep, "--directories recurse foo", true),
+            (Searcher::Grep, "-d skip foo", false),
+            (Searcher::Grep, "--directories=read foo", false),
+            (Searcher::Grep, "-e recurse foo", false),
+            (Searcher::Rg, "-d recurse foo", false),
             (Searcher::Grep, "foo src", false),
             (Searcher::Grep, "-n foo", false),
             (Searcher::Grep, "-e r foo", false),

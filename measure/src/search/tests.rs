@@ -27,6 +27,9 @@ mod given_a_command_naming_its_paths {
             ("rg -A 3 foo src/plan.rs", Scope::CodeFiles),
             ("rg -g '*.rs' foo", Scope::Tree),
             ("rg --type rust foo", Scope::Tree),
+            ("grep -c foo - src/plan.rs", Scope::CodeFiles),
+            ("rg foo - src", Scope::Tree),
+            ("rg foo src/plan.rs -", Scope::CodeFiles),
         ];
 
         for (command, scope) in rows {
@@ -145,6 +148,20 @@ mod given_a_command_whose_searcher_reads_no_files {
             "grep -n plan",
             "ls -l | grep \"-rw-r--r--\"",
             "grep -1-",
+            "grep -rn \"-Wl,-rpath\" .",
+            "rg -n- foo src",
+            "grep -c foo -",
+            "grep -r foo -",
+            "rg foo - -",
+            "rg foo < list.txt",
+            "rg foo 0< list.txt",
+            "cat f | rg foo",
+            "python3 - <<'EOF' | rg error\nprint(1)\nEOF",
+            "cat <<'EOF' | rg -n 'fn \\w+'\nx\nEOF",
+            "cat <<'EOF' | sort | rg foo\nx\nEOF",
+            "cat f | (rg foo)",
+            "{ rg foo; } < list.txt",
+            "grep -d skip foo",
         ];
 
         for command in rows {
@@ -166,7 +183,15 @@ mod given_a_command_whose_searcher_reads_the_tree_unnamed {
             ("grep --recursive plan", Pattern::Identifier),
             ("grep -rn plan | head", Pattern::Identifier),
             ("grep plan src < a.txt", Pattern::Identifier),
-            ("grep -rn \"-Wl,-rpath\" .", Pattern::Other),
+            ("cat f | grep -r plan", Pattern::Identifier),
+            ("grep -r plan < /dev/null", Pattern::Identifier),
+            ("grep -r plan <<< \"$x\"", Pattern::Identifier),
+            ("rg plan < /dev/null", Pattern::Identifier),
+            ("rg plan 0</dev/null", Pattern::Identifier),
+            ("grep -d recurse plan", Pattern::Identifier),
+            ("grep --directories=recurse plan", Pattern::Identifier),
+            ("(cd x && rg plan) | head", Pattern::Identifier),
+            ("a && rg plan", Pattern::Identifier),
         ];
 
         for (command, pattern) in rows {

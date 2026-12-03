@@ -42,7 +42,7 @@ mod given_transcripts {
         let main = searches(&[
             (Pattern::Other, Scope::Tree, Next::NoCall),
             (Pattern::Identifier, Scope::CodeFiles, Next::Show),
-            (Pattern::Identifier, Scope::CodeFiles, Next::RangeRead),
+            (Pattern::Identifier, Scope::CodeFiles, Next::ShellRead),
         ]);
         let explore = searches(&[
             (Pattern::Declaration, Scope::OtherFiles, Next::ReadWhole),
@@ -61,7 +61,7 @@ mod given_transcripts {
              \n\
              pattern\tscope\tnext\tsearches\n\
              identifier\tcode files\texcerpt show\t2\n\
-             identifier\tcode files\trange read\t1\n\
+             identifier\tcode files\tshell read\t1\n\
              declaration\tother files\tRead whole\t1\n\
              other\ttree\tnone\t1\n"
         );
@@ -98,8 +98,8 @@ mod given_every_name {
             (
                 Pattern::Qualified,
                 Scope::OtherFiles,
-                Next::RangeRead,
-                "qualified\tother files\trange read",
+                Next::ShellRead,
+                "qualified\tother files\tshell read",
             ),
             (
                 Pattern::Declaration,
