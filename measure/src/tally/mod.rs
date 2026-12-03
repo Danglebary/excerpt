@@ -6,6 +6,7 @@ use claude_code_transcript::store::{AgentType, Found, Thread};
 use crate::Full;
 use crate::cli::Measure;
 use crate::facts::Facts;
+use crate::facts::SearchFacts;
 use crate::refusals::Refusals;
 use crate::replay::Replay;
 use crate::searches::Searches;
@@ -100,6 +101,14 @@ impl Tally {
             Self::Replay(replay) => replay.tables(),
             Self::Searches(searches) => searches.tables(),
         }
+    }
+}
+
+#[must_use]
+pub const fn search_facts_of(measure: Measure) -> SearchFacts {
+    match measure {
+        Measure::Searches => SearchFacts::Held,
+        Measure::Refusals | Measure::SubagentReads | Measure::Replay => SearchFacts::Skipped,
     }
 }
 

@@ -110,9 +110,6 @@ fn refusal(tool: &str) -> String {
     )
 }
 
-/// A store holding a main thread that searched a tree then drew one refusal of two Bash
-/// calls, and an Explore subagent that searched a notes file, read a code file whole once,
-/// and drew one Read refusal.
 fn store(scratch: &Scratch) {
     scratch.transcript(
         &format!("{FOLDER}/{SESSION}.jsonl"),
@@ -257,7 +254,7 @@ mod given_a_store {
              Explore\tidentifier\tother files\t1\n\
              \n\
              pattern\tscope\tnext\tsearches\n\
-             identifier\ttree\trange read\t1\n\
+             identifier\ttree\tshell read\t1\n\
              identifier\tother files\tRead whole\t1\n"
         );
     }

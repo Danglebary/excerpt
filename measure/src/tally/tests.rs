@@ -55,3 +55,23 @@ mod given_a_thread {
         );
     }
 }
+
+mod given_a_measure {
+    use super::super::search_facts_of;
+    use crate::cli::Measure;
+    use crate::facts::SearchFacts;
+
+    #[test]
+    fn when_its_search_facts_are_asked_then_only_the_searches_measure_holds_them() {
+        let rows = [
+            (Measure::Refusals, SearchFacts::Skipped),
+            (Measure::SubagentReads, SearchFacts::Skipped),
+            (Measure::Replay, SearchFacts::Skipped),
+            (Measure::Searches, SearchFacts::Held),
+        ];
+
+        for (measure, expected) in rows {
+            assert_eq!(search_facts_of(measure), expected, "{measure:?}");
+        }
+    }
+}

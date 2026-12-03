@@ -32,6 +32,7 @@ const SEARCHER_WORDS: [&str; 2] = ["rg", "grep"];
 const CURRENT_DIRECTORY: &str = ".";
 const PARENT_DIRECTORY: &str = "..";
 const PATH_SEPARATOR: char = '/';
+const STANDARD_INPUT_PATH: &str = "-";
 const EXTENSION_SEPARATOR: char = '.';
 const GLOB_CHARACTERS: [char; 4] = ['*', '?', '[', '{'];
 const WORD_OPENINGS: [&str; 2] = [r"\b", r"\<"];
@@ -81,17 +82,34 @@ fn files_searched(simple: &SimpleCommand) -> Option<SearchArguments> {
         arguments.paths.len() <= simple.arguments.len(),
         "each path is an argument"
     );
-    if arguments.paths.is_empty() {
-        let reads_tree = match simple.standard_input {
-            StandardInput::Piped | StandardInput::Redirected => false,
-            StandardInput::Inherited => match searcher {
-                Searcher::Rg => true,
+    let named: Vec<Option<String>> = arguments
+        .paths
+        .iter()
+        .filter(|path| path.as_deref() != Some(STANDARD_INPUT_PATH))
+        .cloned()
+        .collect();
+    assert!(
+        named.len() <= arguments.paths.len(),
+        "each path named is a path"
+    );
+    if named.is_empty() {
+        if arguments.paths.is_empty() {
+            let reads_tree = match searcher {
                 Searcher::Grep => arguments.recursive,
-            },
-        };
-        if reads_tree { Some(arguments) } else { None }
+                Searcher::Rg => match simple.standard_input {
+                    StandardInput::Inherited | StandardInput::NullDevice => true,
+                    StandardInput::Piped | StandardInput::Redirected => false,
+                },
+            };
+            if reads_tree { Some(arguments) } else { None }
+        } else {
+            None
+        }
     } else {
-        Some(arguments)
+        Some(SearchArguments {
+            paths: named,
+            ..arguments
+        })
     }
 }
 

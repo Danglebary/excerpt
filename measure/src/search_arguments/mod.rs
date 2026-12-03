@@ -87,6 +87,9 @@ const GREP_LISTING_SHORT: [char; 1] = ['V'];
 const GREP_LISTING_LONG: [&str; 2] = ["--help", "--version"];
 const GREP_RECURSIVE_SHORT: [char; 2] = ['r', 'R'];
 const GREP_RECURSIVE_LONG: [&str; 2] = ["--recursive", "--dereference-recursive"];
+const GREP_DIRECTORIES_SHORT: [char; 1] = ['d'];
+const GREP_DIRECTORIES_LONG: [&str; 1] = ["--directories"];
+const DIRECTORIES_RECURSE: &str = "recurse";
 const OPTIONS_END: &str = "--";
 const LONG_OPENING: &str = "--";
 const SHORT_OPENING: char = '-';
@@ -99,6 +102,8 @@ struct Flags {
     listing_long: &'static [&'static str],
     recursive_short: &'static [char],
     recursive_long: &'static [&'static str],
+    directories_short: &'static [char],
+    directories_long: &'static [&'static str],
 }
 
 const RG: Flags = Flags {
@@ -108,6 +113,8 @@ const RG: Flags = Flags {
     listing_long: &RG_LISTING_LONG,
     recursive_short: &[],
     recursive_long: &[],
+    directories_short: &[],
+    directories_long: &[],
 };
 const GREP: Flags = Flags {
     valued_short: &GREP_VALUED_SHORT,
@@ -116,12 +123,15 @@ const GREP: Flags = Flags {
     listing_long: &GREP_LISTING_LONG,
     recursive_short: &GREP_RECURSIVE_SHORT,
     recursive_long: &GREP_RECURSIVE_LONG,
+    directories_short: &GREP_DIRECTORIES_SHORT,
+    directories_long: &GREP_DIRECTORIES_LONG,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Value {
     Pattern,
     PatternFile,
+    Directories,
     Other,
 }
 
@@ -138,11 +148,13 @@ enum Word {
     Flag,
     Awaiting(Value),
     Listing,
+    Invalid,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Taken {
     Pattern(Option<String>),
+    Recursion,
     Nothing,
 }
 
@@ -181,8 +193,10 @@ pub fn read(searcher: Searcher, arguments: &[Option<String>]) -> Option<SearchAr
         match (next, text) {
             (NextWord::ValueOf(value), _) => {
                 next = NextWord::Own;
-                if let Taken::Pattern(pattern) = taken(value, text) {
-                    patterns.push(pattern);
+                match taken(value, text) {
+                    Taken::Pattern(pattern) => patterns.push(pattern),
+                    Taken::Recursion => recursive = true,
+                    Taken::Nothing => {}
                 }
             }
             (NextWord::Own, None) => operands.push(None),
@@ -192,15 +206,17 @@ pub fn read(searcher: Searcher, arguments: &[Option<String>]) -> Option<SearchAr
                 } else {
                     let reading = word_of(text, flags);
                     recursive = recursive || reading.recursive;
-                    if let Taken::Pattern(pattern) = reading.taken {
-                        patterns.push(pattern);
+                    match reading.taken {
+                        Taken::Pattern(pattern) => patterns.push(pattern),
+                        Taken::Recursion => recursive = true,
+                        Taken::Nothing => {}
                     }
                     match reading.word {
                         Word::OptionsEnd => options_done = true,
                         Word::Operand => operands.push(Some(text.to_owned())),
                         Word::Flag => {}
                         Word::Awaiting(value) => next = NextWord::ValueOf(value),
-                        Word::Listing => return None,
+                        Word::Listing | Word::Invalid => return None,
                     }
                 }
             }
@@ -249,11 +265,11 @@ fn word_of(text: &str, flags: &Flags) -> Reading {
     };
     match reading.word {
         Word::Flag => {}
-        Word::OptionsEnd | Word::Operand | Word::Awaiting(_) | Word::Listing => {
+        Word::OptionsEnd | Word::Operand | Word::Awaiting(_) | Word::Listing | Word::Invalid => {
             assert_eq!(
                 reading.taken,
                 Taken::Nothing,
-                "only a flag holding its value names a pattern"
+                "only a flag holding its value names a pattern or recursion"
             );
         }
     }
@@ -298,7 +314,10 @@ fn value_of_long(flag: &str, flags: &Flags) -> Option<Value> {
         "a long flag opens with two dashes"
     );
     let valued = flags.valued_long.contains(&flag);
-    if PATTERN_LONG.contains(&flag) {
+    if flags.directories_long.contains(&flag) {
+        assert!(valued, "the directories flag takes a value");
+        Some(Value::Directories)
+    } else if PATTERN_LONG.contains(&flag) {
         assert!(valued, "a flag naming a pattern takes a value");
         if flag == REGEXP_LONG {
             Some(Value::Pattern)
@@ -320,7 +339,10 @@ fn value_of_short(flag: char, flags: &Flags) -> Option<Value> {
             "a listing flag takes no value"
         );
     }
-    if PATTERN_SHORT.contains(&flag) {
+    if flags.directories_short.contains(&flag) {
+        assert!(valued, "the directories flag takes a value");
+        Some(Value::Directories)
+    } else if PATTERN_SHORT.contains(&flag) {
         assert!(valued, "a flag naming a pattern takes a value");
         if flag == REGEXP_SHORT {
             Some(Value::Pattern)
@@ -339,6 +361,14 @@ fn cluster_of(run: &str, flags: &Flags) -> Reading {
     assert!(!run.starts_with(SHORT_OPENING), "a long flag is read apart");
     let mut recursive = false;
     for (offset, flag) in run.char_indices() {
+        if flag == SHORT_OPENING {
+            assert!(offset > 0, "a run's first dash opens a long flag");
+            return Reading {
+                word: Word::Invalid,
+                taken: Taken::Nothing,
+                recursive,
+            };
+        }
         if flags.listing_short.contains(&flag) {
             return Reading {
                 word: Word::Listing,
@@ -379,6 +409,13 @@ fn taken(value: Value, text: Option<&str>) -> Taken {
     let taken = match value {
         Value::Pattern => Taken::Pattern(text.map(str::to_owned)),
         Value::PatternFile => Taken::Pattern(None),
+        Value::Directories => {
+            if text == Some(DIRECTORIES_RECURSE) {
+                Taken::Recursion
+            } else {
+                Taken::Nothing
+            }
+        }
         Value::Other => Taken::Nothing,
     };
     match &taken {
@@ -388,7 +425,17 @@ fn taken(value: Value, text: Option<&str>) -> Taken {
                 "a pattern taken is the value's text or unknown"
             );
         }
-        Taken::Nothing => assert_eq!(value, Value::Other, "only a pattern's value is taken"),
+        Taken::Recursion => {
+            assert_eq!(
+                value,
+                Value::Directories,
+                "only a directories action recurses"
+            );
+        }
+        Taken::Nothing => assert!(
+            matches!(value, Value::Other | Value::Directories),
+            "a pattern's value is taken"
+        ),
     }
     taken
 }

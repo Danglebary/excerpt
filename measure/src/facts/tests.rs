@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     CodeCommand, CodeRead, FACTS_PER_TRANSCRIPT_MAX, Facts, Fold, Next, ReadResult, SearchCall,
+    SearchFacts,
 };
 use crate::Full;
 use crate::search::{Pattern, Scope, Search};
@@ -74,7 +75,11 @@ fn bash(command: &str) -> Value {
 }
 
 fn fold(lines: &[Line]) -> Facts {
-    let mut fold = Fold::new(window());
+    fold_holding(lines, SearchFacts::Held)
+}
+
+fn fold_holding(lines: &[Line], search_facts: SearchFacts) -> Facts {
+    let mut fold = Fold::new(window(), search_facts);
     for line in lines {
         fold.take(line).unwrap();
     }
@@ -358,7 +363,24 @@ mod given_more_calls_than_the_bound {
     fn when_the_result_past_it_arrives_then_the_fold_is_full() {
         let call_template = call("m1", INSIDE, "t", "Bash", &bash("cat src/plan.rs"));
         let result_template = result("t", "", false);
-        let mut fold = Fold::new(window());
+        let mut fold = Fold::new(window(), SearchFacts::Held);
+        for index in 0..FACTS_PER_TRANSCRIPT_MAX {
+            let id = format!("t{index}");
+            fold.take(&renamed(&call_template, &id)).unwrap();
+            fold.take(&renamed(&result_template, &id)).unwrap();
+        }
+        fold.take(&renamed(&call_template, "past")).unwrap();
+
+        let past = fold.take(&renamed(&result_template, "past"));
+
+        assert_eq!(past, Err(Full::Facts));
+    }
+
+    #[test]
+    fn when_searches_are_skipped_then_the_bound_counts_no_search() {
+        let call_template = call("m1", INSIDE, "t", "Bash", &bash("rg -n plan src/plan.rs"));
+        let result_template = result("t", "", false);
+        let mut fold = Fold::new(window(), SearchFacts::Skipped);
         for index in 0..FACTS_PER_TRANSCRIPT_MAX {
             let id = format!("t{index}");
             fold.take(&renamed(&call_template, &id)).unwrap();
@@ -404,7 +426,7 @@ mod given_searches {
             ("excerpt show plan src/plan.rs", Next::Show),
             ("just excerpt show plan", Next::Show),
             ("excerpt outline src/plan.rs", Next::Outline),
-            ("sed -n 5,9p a.rs", Next::RangeRead),
+            ("sed -n 5,9p a.rs", Next::ShellRead),
             ("grep -rn Fold src/", Next::Search),
             ("cargo test", Next::Other),
             ("echo excerpt; echo show", Next::Other),
@@ -563,10 +585,13 @@ mod given_searches {
 
     #[test]
     fn when_the_next_call_falls_after_the_window_then_it_still_decides() {
-        let mut fold = Fold::new(Window {
-            since: "2026-10-18T00:00:00Z".parse().unwrap(),
-            until: Some("2026-10-21T00:00:00Z".parse().unwrap()),
-        });
+        let mut fold = Fold::new(
+            Window {
+                since: "2026-10-18T00:00:00Z".parse().unwrap(),
+                until: Some("2026-10-21T00:00:00Z".parse().unwrap()),
+            },
+            SearchFacts::Held,
+        );
         let lines = [
             call("m1", INSIDE, "t1", "Bash", &bash(SEARCH)),
             result("t1", FOUND, false),
@@ -589,5 +614,33 @@ mod given_searches {
         ]);
 
         assert_eq!(facts.searches, Vec::new());
+    }
+}
+
+mod given_a_fold_skipping_searches {
+    use super::*;
+
+    #[test]
+    fn when_a_search_names_a_code_file_then_it_is_kept_as_a_command_alone() {
+        let facts = fold_holding(
+            &[
+                call("m1", INSIDE, "t1", "Bash", &bash("rg -n plan src/plan.rs")),
+                result("t1", "12:fn plan() {}", false),
+                call("m2", INSIDE, "t2", "Bash", &bash("rg -n plan src/")),
+                result("t2", "src/plan.rs:12:fn plan() {}", false),
+                call("m3", INSIDE, "t3", "Bash", &bash("excerpt show plan")),
+            ],
+            SearchFacts::Skipped,
+        );
+
+        assert_eq!(
+            facts,
+            Facts {
+                commands: vec![command("rg -n plan src/plan.rs", false)],
+                reads: Vec::new(),
+                searches: Vec::new(),
+                unheld: 0,
+            }
+        );
     }
 }

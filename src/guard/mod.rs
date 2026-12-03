@@ -62,6 +62,7 @@ pub enum StandardInput {
     Inherited,
     Piped,
     Redirected,
+    NullDevice,
 }
 
 /// The programs the verdict judges as readers of a file's lines.
@@ -134,6 +135,7 @@ const OUTPUT_OPERATORS: [&str; 5] = [">", ">>", ">|", "&>", "&>>"];
 const STANDARD_OUTPUT: &str = "1";
 const INPUT_OPERATOR: &str = "<";
 const STANDARD_INPUT: &str = "0";
+const NULL_DEVICE: &str = "/dev/null";
 
 /// Reads the tool and what the verdict judges of it from a `PreToolUse` hook's stdin.
 ///
@@ -237,9 +239,13 @@ pub fn verdict(command: &str) -> Verdict {
 pub fn simple_commands(command: &str) -> Vec<SimpleCommand> {
     let tree = parse(command);
     let node_count = tree.root_node().descendant_count();
+    let document = Document {
+        text: command,
+        node_count,
+    };
     let mut found = Vec::new();
     let walked = for_each_command(&tree, |node| {
-        if let Some(simple) = simple_command(node, command, node_count) {
+        if let Some(simple) = simple_command(node, &document) {
             found.push(simple);
         }
         ControlFlow::<Infallible>::Continue(())
@@ -361,6 +367,24 @@ struct FileRedirect<'n, 't> {
     destination: Vec<Node<'n>>,
 }
 
+struct Document<'t> {
+    text: &'t str,
+    node_count: usize,
+}
+
+struct WrittenDescriptor<'n, 't> {
+    argument: Node<'n>,
+    redirect: Node<'n>,
+    text: &'t str,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Climb {
+    is_reached: bool,
+    is_piped: bool,
+    is_list_follower: bool,
+}
+
 /// Judges one simple command: a denial when it is a reader printing a source file.
 fn judge(command: Node<'_>, source: &str, node_count: usize) -> Option<Denial> {
     assert_eq!(command.kind(), "command", "only a simple command is judged");
@@ -389,24 +413,29 @@ fn judge(command: Node<'_>, source: &str, node_count: usize) -> Option<Denial> {
     })
 }
 
-fn simple_command(command: Node<'_>, source: &str, node_count: usize) -> Option<SimpleCommand> {
+fn simple_command(command: Node<'_>, document: &Document<'_>) -> Option<SimpleCommand> {
     assert_eq!(command.kind(), "command", "only a simple command is split");
-    let words = words(command, source)?;
+    let words = words(command, document.text)?;
     let (program, arguments) = program(&words)?;
     assert!(
         arguments.len() < words.len(),
         "the program's own word stands before its arguments"
     );
-    let values = arguments.iter().map(|word| word.value.clone()).collect();
-    let redirected = redirects_input(command, source);
-    let piped = reads_previous_stage(command, node_count);
-    let standard_input = if redirected {
-        StandardInput::Redirected
-    } else if piped {
-        StandardInput::Piped
-    } else {
-        StandardInput::Inherited
+    let descriptor = written_descriptor(command, document.text).filter(|descriptor| {
+        arguments
+            .last()
+            .is_some_and(|last| last.text.len() == descriptor.text.len())
+    });
+    let named = match &descriptor {
+        Some(_) => arguments.split_last().map_or(arguments, |(_, rest)| rest),
+        None => arguments,
     };
+    assert!(
+        arguments.len().saturating_sub(named.len()) <= 1,
+        "a descriptor is one word"
+    );
+    let values = named.iter().map(|word| word.value.clone()).collect();
+    let standard_input = standard_input_of(command, descriptor.as_ref(), document);
     Some(SimpleCommand {
         program: program.to_owned(),
         arguments: values,
@@ -414,74 +443,223 @@ fn simple_command(command: Node<'_>, source: &str, node_count: usize) -> Option<
     })
 }
 
-fn redirects_input(command: Node<'_>, source: &str) -> bool {
-    assert_eq!(
-        command.kind(),
-        "command",
-        "only a simple command reads standard input"
-    );
-    if reads_redirect(command, source) {
-        return true;
+fn written_descriptor<'n, 't>(
+    command: Node<'n>,
+    source: &'t str,
+) -> Option<WrittenDescriptor<'n, 't>> {
+    assert_eq!(command.kind(), "command", "only a simple command is read");
+    let mut cursor = command.walk();
+    let argument = command
+        .children_by_field_name("argument", &mut cursor)
+        .last()?;
+    let text = node_text(argument, source);
+    if !is_digits(text) {
+        return None;
     }
-    let Some(parent) = command.parent() else {
-        return false;
-    };
-    if parent.kind() == "redirected_statement" {
-        if parent.child_by_field_name("body") == Some(command) {
-            reads_redirect(parent, source)
+    let mut redirect_cursor = command.walk();
+    let own = command
+        .children_by_field_name("redirect", &mut redirect_cursor)
+        .find(|redirect| redirect.start_byte() >= argument.end_byte());
+    let redirect = own.or_else(|| {
+        let parent = command.parent()?;
+        if parent.kind() == "redirected_statement" {
+            if parent.child_by_field_name("body") == Some(command) {
+                parent.child_by_field_name("redirect")
+            } else {
+                None
+            }
         } else {
-            false
+            None
         }
+    })?;
+    if redirect.start_byte() == argument.end_byte() {
+        assert!(
+            argument.end_byte() <= command.end_byte(),
+            "the descriptor is the command's own argument"
+        );
+        Some(WrittenDescriptor {
+            argument,
+            redirect,
+            text,
+        })
     } else {
-        false
+        None
     }
 }
 
-fn reads_redirect(node: Node<'_>, source: &str) -> bool {
+fn standard_input_of(
+    command: Node<'_>,
+    descriptor: Option<&WrittenDescriptor<'_, '_>>,
+    document: &Document<'_>,
+) -> StandardInput {
+    if let Some(written) = descriptor {
+        assert!(
+            written.argument.parent() == Some(command),
+            "a descriptor is written in the command it redirects"
+        );
+    }
+    if let Some(input) = redirected_input(command, descriptor, document.text) {
+        return input;
+    }
+    let mut climb = Climb {
+        is_reached: true,
+        is_piped: false,
+        is_list_follower: false,
+    };
+    let mut node = command;
+    for _ in 0..=document.node_count {
+        let Some(parent) = node.parent() else {
+            return climb.standard_input();
+        };
+        match parent.kind() {
+            "redirected_statement" => {
+                if climb.is_reached {
+                    if parent.child_by_field_name("body") == Some(node) {
+                        if let Some(input) = redirected_input(parent, descriptor, document.text) {
+                            return input;
+                        }
+                    }
+                }
+            }
+            "list" => climb = climb.through_list(parent, node),
+            "pipeline" => climb = climb.through_pipeline(parent, node),
+            "subshell" | "compound_statement" => {
+                if climb.is_piped {
+                    return StandardInput::Piped;
+                }
+                climb = Climb {
+                    is_reached: true,
+                    is_piped: false,
+                    is_list_follower: false,
+                };
+            }
+            "heredoc_redirect" => {
+                if climb.is_piped {
+                    return StandardInput::Piped;
+                }
+                if node.kind() == "pipeline" {
+                    if !climb.is_list_follower {
+                        return StandardInput::Piped;
+                    }
+                }
+            }
+            _ => return climb.standard_input(),
+        }
+        node = parent;
+    }
+    unreachable!("a node has fewer ancestors than the tree has nodes");
+}
+
+impl Climb {
+    fn through_list(self, list: Node<'_>, node: Node<'_>) -> Self {
+        assert_eq!(list.kind(), "list", "only a list is climbed as one");
+        assert!(
+            node.parent() == Some(list),
+            "the node climbed from is a child"
+        );
+        Self {
+            is_reached: self.is_reached && is_last_named_child(list, node),
+            is_piped: self.is_piped,
+            is_list_follower: self.is_list_follower || !is_first_named_child(list, node),
+        }
+    }
+
+    fn through_pipeline(self, pipeline: Node<'_>, node: Node<'_>) -> Self {
+        assert_eq!(
+            pipeline.kind(),
+            "pipeline",
+            "only a pipeline is climbed as one"
+        );
+        assert!(
+            node.parent() == Some(pipeline),
+            "the node climbed from is a child"
+        );
+        Self {
+            is_reached: self.is_reached && is_last_named_child(pipeline, node),
+            is_piped: self.is_piped || !is_first_named_child(pipeline, node),
+            is_list_follower: self.is_list_follower,
+        }
+    }
+
+    const fn standard_input(self) -> StandardInput {
+        if self.is_piped {
+            StandardInput::Piped
+        } else {
+            StandardInput::Inherited
+        }
+    }
+}
+
+fn redirected_input(
+    node: Node<'_>,
+    descriptor: Option<&WrittenDescriptor<'_, '_>>,
+    source: &str,
+) -> Option<StandardInput> {
     assert!(
         matches!(node.kind(), "command" | "redirected_statement"),
         "only a command or a redirected statement carries redirects"
     );
     let mut cursor = node.walk();
+    let mut input = None;
     for redirect in node.children_by_field_name("redirect", &mut cursor) {
-        match redirect.kind() {
-            "herestring_redirect" | "heredoc_redirect" => return true,
-            "file_redirect" => {
-                if let Some(read) = file_redirect(redirect, source) {
-                    if read.operator == INPUT_OPERATOR {
-                        if read
-                            .descriptor
-                            .is_none_or(|descriptor| descriptor == STANDARD_INPUT)
-                        {
-                            return true;
-                        }
-                    }
-                }
-            }
-            _ => {}
+        let written = descriptor
+            .filter(|written| written.redirect == redirect)
+            .map(|written| written.text);
+        if let Some(read) = input_of_redirect(redirect, written, source) {
+            input = Some(read);
         }
     }
-    false
+    if let Some(read) = input {
+        assert_ne!(read, StandardInput::Piped, "a redirect is no pipe");
+    }
+    input
 }
 
-fn reads_previous_stage(command: Node<'_>, node_count: usize) -> bool {
-    assert_eq!(
-        command.kind(),
-        "command",
-        "only a simple command is a stage"
-    );
-    let mut stage = command;
-    for _ in 0..=node_count {
-        let Some(parent) = stage.parent() else {
-            return false;
-        };
-        match parent.kind() {
-            "redirected_statement" => stage = parent,
-            "pipeline" => return !is_first_named_child(parent, stage),
-            _ => return false,
+fn input_of_redirect(
+    redirect: Node<'_>,
+    written: Option<&str>,
+    source: &str,
+) -> Option<StandardInput> {
+    let input = match redirect.kind() {
+        "herestring_redirect" | "heredoc_redirect" => {
+            let descriptor = written.or_else(|| {
+                redirect
+                    .child_by_field_name("descriptor")
+                    .map(|node| node_text(node, source))
+            });
+            if descriptor.is_none_or(|descriptor| descriptor == STANDARD_INPUT) {
+                Some(StandardInput::Redirected)
+            } else {
+                None
+            }
         }
+        "file_redirect" => {
+            let read = file_redirect(redirect, source)?;
+            let descriptor = written.or(read.descriptor);
+            if read.operator == INPUT_OPERATOR {
+                if descriptor.is_none_or(|descriptor| descriptor == STANDARD_INPUT) {
+                    let destination = Word::of(&read.destination, source);
+                    if destination.value.as_deref() == Some(NULL_DEVICE) {
+                        Some(StandardInput::NullDevice)
+                    } else {
+                        Some(StandardInput::Redirected)
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    if written.is_some() {
+        assert!(
+            written.is_some_and(is_digits),
+            "a written descriptor is digits"
+        );
     }
-    unreachable!("a node has fewer ancestors than the tree has nodes");
+    input
 }
 
 /// The words of a simple command, its name first, each argument node joined to the ones
