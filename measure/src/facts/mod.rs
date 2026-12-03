@@ -125,15 +125,12 @@ struct PendingSearch {
     next: Option<Next>,
 }
 
-/// Folds one transcript's lines, in order, into its facts.
 pub struct Fold {
     window: Window,
     search_facts: SearchFacts,
     pairing: Pairing,
-    /// Each model call's place among the transcript's model calls, by its message id.
-    ordinals: HashMap<String, usize>,
-    /// The place of the model call making each Read awaiting its result, by the Read's id.
-    read_ordinals: HashMap<String, usize>,
+    ordinals_by_message_id: HashMap<String, usize>,
+    awaiting_read_ordinals_by_read_id: HashMap<String, usize>,
     commands: Vec<CodeCommand>,
     reads: Vec<PendingRead>,
     awaiting_searches: HashMap<String, PendingSearch>,
@@ -149,8 +146,8 @@ impl Fold {
             window,
             search_facts,
             pairing: Pairing::new(),
-            ordinals: HashMap::new(),
-            read_ordinals: HashMap::new(),
+            ordinals_by_message_id: HashMap::new(),
+            awaiting_read_ordinals_by_read_id: HashMap::new(),
             commands: Vec::new(),
             reads: Vec::new(),
             awaiting_searches: HashMap::new(),
@@ -183,7 +180,7 @@ impl Fold {
     /// its next call is not held as undecided, which no sequence of lines can cause.
     #[must_use]
     pub fn finish(self) -> Facts {
-        let calls = self.ordinals.len();
+        let calls = self.ordinals_by_message_id.len();
         let mut reads = Vec::with_capacity(self.reads.len());
         for pending in self.reads {
             assert!(pending.ordinal < calls, "a Read's call is the transcript's");
@@ -242,7 +239,7 @@ impl Fold {
             }
         }
         assert!(
-            self.read_ordinals.len() <= self.pairing.awaiting(),
+            self.awaiting_read_ordinals_by_read_id.len() <= self.pairing.awaiting(),
             "each Read with a place awaits its result"
         );
         assert!(
@@ -267,7 +264,9 @@ impl Fold {
             match self.pairing.await_call(call) {
                 Awaited::Held => {
                     if is_read {
-                        let earlier = self.read_ordinals.insert(id.clone(), ordinal);
+                        let earlier = self
+                            .awaiting_read_ordinals_by_read_id
+                            .insert(id.clone(), ordinal);
                         assert!(earlier.is_none(), "a Read awaits its result once");
                     }
                     if let Some(search) = search {
@@ -375,7 +374,8 @@ impl Fold {
                 refused,
             }),
             Some(Counted::Read) => {
-                let Some(ordinal) = self.read_ordinals.remove(&tool_use.id) else {
+                let Some(ordinal) = self.awaiting_read_ordinals_by_read_id.remove(&tool_use.id)
+                else {
                     unreachable!("a Read held awaits with the place of its call")
                 };
                 let result = if refused {
@@ -405,15 +405,22 @@ impl Fold {
         );
     }
 
-    /// The place of the model call `message_id` names among the transcript's model calls.
     fn ordinal_of(&mut self, message_id: &str) -> usize {
-        if let Some(ordinal) = self.ordinals.get(message_id) {
-            *ordinal
+        let ordinal = if let Some(known) = self.ordinals_by_message_id.get(message_id) {
+            *known
         } else {
-            let ordinal = self.ordinals.len();
-            self.ordinals.insert(message_id.to_owned(), ordinal);
-            ordinal
-        }
+            let next = self.ordinals_by_message_id.len();
+            let earlier = self
+                .ordinals_by_message_id
+                .insert(message_id.to_owned(), next);
+            assert!(earlier.is_none(), "a model call is placed once");
+            next
+        };
+        assert!(
+            ordinal < self.ordinals_by_message_id.len(),
+            "a model call's place falls among the model calls seen"
+        );
+        ordinal
     }
 }
 
