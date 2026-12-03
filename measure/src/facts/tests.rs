@@ -6,8 +6,11 @@ use claude_code_transcript::record::{Line, read_line};
 use excerpt::guard::ReadSpan;
 use serde_json::{Value, json};
 
-use super::{CodeCommand, CodeRead, FACTS_PER_TRANSCRIPT_MAX, Facts, Fold, ReadResult};
+use super::{
+    CodeCommand, CodeRead, FACTS_PER_TRANSCRIPT_MAX, Facts, Fold, Next, ReadResult, SearchCall,
+};
 use crate::Full;
+use crate::search::{Pattern, Scope, Search};
 use crate::window::Window;
 
 const SESSION: &str = "9d5fe9d0-d389-44a2-a3ba-a29db8bbb544";
@@ -105,6 +108,13 @@ mod given_bash_calls {
                     command("rg -n plan src/plan.rs", false),
                 ],
                 reads: Vec::new(),
+                searches: vec![SearchCall {
+                    search: Search {
+                        pattern: Pattern::Identifier,
+                        scope: Scope::CodeFiles,
+                    },
+                    next: Next::NoCall,
+                }],
                 unheld: 0,
             }
         );
@@ -188,6 +198,7 @@ mod given_bash_calls {
             Facts {
                 commands: vec![command("cat src/plan.rs", false)],
                 reads: Vec::new(),
+                searches: Vec::new(),
                 unheld: 1,
             }
         );
@@ -226,6 +237,7 @@ mod given_reads {
                     },
                     calls_after: 2,
                 }],
+                searches: Vec::new(),
                 unheld: 0,
             }
         );
@@ -357,5 +369,225 @@ mod given_more_calls_than_the_bound {
         let past = fold.take(&renamed(&result_template, "past"));
 
         assert_eq!(past, Err(Full::Facts));
+    }
+}
+
+mod given_searches {
+    use super::*;
+
+    const SEARCH: &str = "rg -n plan src/";
+    const FOUND: &str = "src/plan.rs:12:fn plan() {}";
+    const AFTER: &str = "2026-10-22T12:00:00Z";
+
+    fn found(next: Next) -> SearchCall {
+        SearchCall {
+            search: Search {
+                pattern: Pattern::Identifier,
+                scope: Scope::Tree,
+            },
+            next,
+        }
+    }
+
+    fn searches_followed_by(tool: &str, input: &Value) -> Vec<SearchCall> {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash(SEARCH)),
+            result("t1", FOUND, false),
+            call("m2", INSIDE, "t2", tool, input),
+        ]);
+        facts.searches
+    }
+
+    #[test]
+    fn when_a_bash_call_follows_then_the_next_is_what_its_command_runs() {
+        let rows = [
+            ("excerpt show plan src/plan.rs", Next::Show),
+            ("just excerpt show plan", Next::Show),
+            ("excerpt outline src/plan.rs", Next::Outline),
+            ("sed -n 5,9p a.rs", Next::RangeRead),
+            ("grep -rn Fold src/", Next::Search),
+            ("cargo test", Next::Other),
+            ("echo excerpt; echo show", Next::Other),
+        ];
+        for (text, next) in rows {
+            let searches = searches_followed_by("Bash", &bash(text));
+            assert_eq!(searches, vec![found(next)], "{text}");
+        }
+    }
+
+    #[test]
+    fn when_a_read_follows_then_the_next_is_its_span_whatever_the_file() {
+        let rows = [
+            (
+                json!({ "file_path": "/w/src/plan.rs", "offset": 10 }),
+                Next::ReadRanged,
+            ),
+            (json!({ "file_path": "/w/src/plan.rs" }), Next::ReadWhole),
+            (json!({ "file_path": "/w/README.md" }), Next::ReadWhole),
+        ];
+        for (input, next) in rows {
+            let searches = searches_followed_by("Read", &input);
+            assert_eq!(searches, vec![found(next)], "{input}");
+        }
+    }
+
+    #[test]
+    fn when_another_tool_follows_then_the_next_is_an_edit_or_other() {
+        let rows = [
+            ("Edit", Next::Edit),
+            ("Write", Next::Edit),
+            ("MultiEdit", Next::Edit),
+            ("NotebookEdit", Next::Edit),
+            ("Grep", Next::Other),
+        ];
+        for (tool, next) in rows {
+            let searches = searches_followed_by(tool, &json!({ "file_path": "/w/src/plan.rs" }));
+            assert_eq!(searches, vec![found(next)], "{tool}");
+        }
+    }
+
+    #[test]
+    fn when_a_read_shares_its_model_call_then_the_next_model_call_decides() {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash(SEARCH)),
+            call(
+                "m1",
+                INSIDE,
+                "t2",
+                "Read",
+                &json!({ "file_path": "/w/src/plan.rs" }),
+            ),
+            result("t1", FOUND, false),
+            result("t2", "     1\tfn plan() {}", false),
+            call(
+                "m2",
+                INSIDE,
+                "t3",
+                "Edit",
+                &json!({ "file_path": "/w/src/plan.rs" }),
+            ),
+        ]);
+
+        assert_eq!(facts.searches, vec![found(Next::Edit)]);
+    }
+
+    #[test]
+    fn when_one_model_call_makes_two_then_the_next_decides_both() {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash(SEARCH)),
+            call("m1", INSIDE, "t2", "Bash", &bash(SEARCH)),
+            result("t1", FOUND, false),
+            result("t2", FOUND, false),
+            call("m2", INSIDE, "t3", "Bash", &bash("excerpt show plan")),
+        ]);
+
+        assert_eq!(facts.searches, vec![found(Next::Show), found(Next::Show)]);
+    }
+
+    #[test]
+    fn when_the_next_call_comes_before_its_result_then_it_still_decides() {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash(SEARCH)),
+            call("m2", INSIDE, "t2", "Bash", &bash("excerpt show plan")),
+            result("t1", FOUND, false),
+        ]);
+
+        assert_eq!(facts.searches, vec![found(Next::Show)]);
+    }
+
+    #[test]
+    fn when_no_later_model_call_makes_a_call_then_the_next_is_no_call() {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash(SEARCH)),
+            result("t1", FOUND, false),
+            text("m2"),
+        ]);
+
+        assert_eq!(facts.searches, vec![found(Next::NoCall)]);
+    }
+
+    #[test]
+    fn when_one_names_a_code_file_then_it_is_kept_as_a_command_and_a_search() {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash("rg -n plan src/plan.rs")),
+            result("t1", FOUND, false),
+        ]);
+
+        assert_eq!(
+            facts,
+            Facts {
+                commands: vec![command("rg -n plan src/plan.rs", false)],
+                reads: Vec::new(),
+                searches: vec![SearchCall {
+                    search: Search {
+                        pattern: Pattern::Identifier,
+                        scope: Scope::CodeFiles,
+                    },
+                    next: Next::NoCall,
+                }],
+                unheld: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn when_a_bash_call_is_no_search_then_no_search_is_kept() {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash("cargo test")),
+            result("t1", "ok", false),
+            call("m2", INSIDE, "t2", "Bash", &bash("cat src/plan.rs")),
+            result("t2", "fn plan() {}", false),
+        ]);
+
+        assert_eq!(facts.searches, Vec::new());
+    }
+
+    #[test]
+    fn when_one_falls_before_the_window_then_only_the_later_one_is_kept_with_its_next() {
+        let facts = fold(&[
+            call("m1", BEFORE, "t1", "Bash", &bash(SEARCH)),
+            result("t1", FOUND, false),
+            call("m2", INSIDE, "t2", "Bash", &bash(SEARCH)),
+            result("t2", FOUND, false),
+            call(
+                "m3",
+                INSIDE,
+                "t3",
+                "Bash",
+                &bash("excerpt outline src/plan.rs"),
+            ),
+        ]);
+
+        assert_eq!(facts.searches, vec![found(Next::Outline)]);
+    }
+
+    #[test]
+    fn when_the_next_call_falls_after_the_window_then_it_still_decides() {
+        let mut fold = Fold::new(Window {
+            since: "2026-10-18T00:00:00Z".parse().unwrap(),
+            until: Some("2026-10-21T00:00:00Z".parse().unwrap()),
+        });
+        let lines = [
+            call("m1", INSIDE, "t1", "Bash", &bash(SEARCH)),
+            result("t1", FOUND, false),
+            call("m2", AFTER, "t2", "Bash", &bash("excerpt show plan")),
+        ];
+        for line in &lines {
+            fold.take(line).unwrap();
+        }
+
+        let facts = fold.finish();
+
+        assert_eq!(facts.searches, vec![found(Next::Show)]);
+    }
+
+    #[test]
+    fn when_its_result_never_arrives_then_no_search_is_kept() {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash(SEARCH)),
+            call("m2", INSIDE, "t2", "Bash", &bash("excerpt show plan")),
+        ]);
+
+        assert_eq!(facts.searches, Vec::new());
     }
 }

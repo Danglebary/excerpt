@@ -18,6 +18,7 @@ fn commands(commands: &[(&str, bool)]) -> Facts {
             })
             .collect(),
         reads: Vec::new(),
+        searches: Vec::new(),
         unheld: 0,
     }
 }
