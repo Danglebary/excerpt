@@ -12,9 +12,9 @@ use claude_code_transcript::record::{Line, read_line};
 use claude_code_transcript::store::{self, Found};
 use excerpt_measure::Full;
 use excerpt_measure::cli::{self, Command, Request};
-use excerpt_measure::facts::{Facts, Fold};
+use excerpt_measure::facts::{Facts, Fold, SearchFacts};
 use excerpt_measure::report::{self, PassedOver};
-use excerpt_measure::tally::Tally;
+use excerpt_measure::tally::{Tally, search_facts_of};
 use excerpt_measure::window::Window;
 use jiff::Timestamp;
 
@@ -32,6 +32,12 @@ struct Measured {
 struct Read {
     facts: Facts,
     passed_over: PassedOver,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReadOptions {
+    window: Window,
+    search_facts: SearchFacts,
 }
 
 fn main() -> ExitCode {
@@ -60,17 +66,19 @@ fn run(request: &Request) -> u8 {
     }
 }
 
-/// Folds every transcript of the store into the measure the request names, or says why
-/// the store could not be read or which bound the measure reached.
 fn measure(projects: &Path, request: &Request) -> Result<Measured, String> {
     let folders = store::folders(projects).map_err(|fault| report::store_fault(&fault))?;
     let mut tally = Tally::new(request.measure);
+    let options = ReadOptions {
+        window: request.window,
+        search_facts: search_facts_of(request.measure),
+    };
     let mut passed_over = PassedOver::default();
     for folder in &folders {
         let transcripts =
             store::transcripts_in(folder).map_err(|fault| report::store_fault(&fault))?;
         for found in &transcripts {
-            let read = read_transcript(found, request.window).map_err(report::full)?;
+            let read = read_transcript(found, options).map_err(report::full)?;
             tally.take(found, &read.facts).map_err(report::full)?;
             passed_over = passed_over.plus(&read.passed_over);
         }
@@ -78,14 +86,12 @@ fn measure(projects: &Path, request: &Request) -> Result<Measured, String> {
     Ok(Measured { tally, passed_over })
 }
 
-/// Reads one transcript into its facts. A transcript last written before the window opened
-/// is not read, and one that fails to open or to read is counted unread with no facts.
-fn read_transcript(found: &Found, window: Window) -> Result<Read, Full> {
+fn read_transcript(found: &Found, options: ReadOptions) -> Result<Read, Full> {
     let unread = PassedOver {
         transcripts_unread: 1,
         ..PassedOver::default()
     };
-    if !written_since(found, window) {
+    if !written_since(found, options.window) {
         let passed_over = PassedOver::default();
         return Ok(Read {
             facts: Facts::default(),
@@ -98,7 +104,7 @@ fn read_transcript(found: &Found, window: Window) -> Result<Read, Full> {
             passed_over: unread,
         });
     };
-    let mut fold = Fold::new(window);
+    let mut fold = Fold::new(options.window, options.search_facts);
     let mut passed_over = PassedOver::default();
     for _ in 0..=LINES_PER_TRANSCRIPT_MAX {
         let met = match lines.next_piece() {

@@ -110,12 +110,12 @@ fn refusal(tool: &str) -> String {
     )
 }
 
-/// A store holding a main thread that drew one refusal of two Bash calls, and an Explore
-/// subagent that read a code file whole once and drew one Read refusal.
 fn store(scratch: &Scratch) {
     scratch.transcript(
         &format!("{FOLDER}/{SESSION}.jsonl"),
         &[
+            call("m0", "t0", "Bash", &json!({ "command": "rg -n plan src" })),
+            result("t0", "src/plan.rs:1:fn plan() {}", false),
             call("m1", "t1", "Bash", &json!({ "command": "cat src/plan.rs" })),
             result("t1", &refusal("Bash"), true),
             call(
@@ -135,6 +135,13 @@ fn store(scratch: &Scratch) {
     scratch.transcript(
         &format!("{subagent}.jsonl"),
         &[
+            call(
+                "m5",
+                "t5",
+                "Bash",
+                &json!({ "command": "rg -n plan docs/notes.md" }),
+            ),
+            result("t5", "1:plan", false),
             call(
                 "m3",
                 "t3",
@@ -229,6 +236,26 @@ mod given_a_store {
         assert_eq!(
             stdout,
             "thread\ttool\tcalls\trefusals\nExplore\tRead\t2\t1\n"
+        );
+    }
+
+    #[test]
+    fn when_searches_are_measured_then_each_is_counted_by_thread_and_by_the_call_after_it() {
+        let scratch = Scratch::new();
+        store(&scratch);
+
+        let (code, stdout, stderr) = run(&scratch, &["searches", "--since", SINCE]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "thread\tpattern\tscope\tsearches\n\
+             main\tidentifier\ttree\t1\n\
+             Explore\tidentifier\tother files\t1\n\
+             \n\
+             pattern\tscope\tnext\tsearches\n\
+             identifier\ttree\tshell read\t1\n\
+             identifier\tother files\tRead whole\t1\n"
         );
     }
 

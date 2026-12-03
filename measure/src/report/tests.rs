@@ -14,7 +14,7 @@ mod given_a_usage_fault {
 
         assert_eq!(
             message,
-            "excerpt-measure: guards is no measure; the measures are refusals, subagent-reads, replay\n\
+            "excerpt-measure: guards is no measure; the measures are refusals, subagent-reads, replay, searches\n\
              Run `excerpt-measure --help` for the grammar.\n"
         );
     }
