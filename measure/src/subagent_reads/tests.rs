@@ -28,6 +28,7 @@ fn reads(reads: Vec<CodeRead>) -> Facts {
     Facts {
         commands: Vec::new(),
         reads,
+        searches: Vec::new(),
         unheld: 0,
     }
 }

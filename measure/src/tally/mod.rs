@@ -8,6 +8,7 @@ use crate::cli::Measure;
 use crate::facts::Facts;
 use crate::refusals::Refusals;
 use crate::replay::Replay;
+use crate::searches::Searches;
 use crate::subagent_reads::SubagentReads;
 
 /// The most threads and tools a measure counts apart.
@@ -30,6 +31,7 @@ pub enum Tally {
     Refusals(Refusals),
     SubagentReads(SubagentReads),
     Replay(Replay),
+    Searches(Searches),
 }
 
 impl Group {
@@ -70,6 +72,7 @@ impl Tally {
             Measure::Refusals => Self::Refusals(Refusals::new()),
             Measure::SubagentReads => Self::SubagentReads(SubagentReads::new()),
             Measure::Replay => Self::Replay(Replay::new()),
+            Measure::Searches => Self::Searches(Searches::new()),
         }
     }
 
@@ -83,6 +86,7 @@ impl Tally {
             Self::Refusals(refusals) => refusals.take(&found.thread, facts),
             Self::SubagentReads(reads) => reads.take(&found.thread, facts),
             Self::Replay(replay) => replay.take(&found.session, facts),
+            Self::Searches(searches) => searches.take(&found.thread, facts),
         }
     }
 
@@ -94,6 +98,7 @@ impl Tally {
             Self::Refusals(refusals) => refusals.table(),
             Self::SubagentReads(reads) => reads.tables(),
             Self::Replay(replay) => replay.tables(),
+            Self::Searches(searches) => searches.tables(),
         }
     }
 }

@@ -38,6 +38,9 @@ Measures:
                   then and what this build's guard says of them now; and the
                   sessions holding a call that passed then and is denied now, by
                   whether they drew a refusal.
+  searches        Bash calls running rg or grep over files, by thread, what their
+                  pattern names, and whether they name code files or a tree; and by
+                  pattern and scope, the first call of the agent's next model call.
 
 Exit codes: 0 printed, 1 the store could not be read or a bound was reached,
 2 the arguments are malformed.

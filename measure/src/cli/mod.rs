@@ -18,6 +18,7 @@ pub enum Measure {
     Refusals,
     SubagentReads,
     Replay,
+    Searches,
 }
 
 /// What the arguments ask for.
@@ -49,7 +50,12 @@ pub enum UsageFault {
 
 impl Measure {
     /// Every measure, in the order the help text lists them.
-    pub const ALL: [Self; 3] = [Self::Refusals, Self::SubagentReads, Self::Replay];
+    pub const ALL: [Self; 4] = [
+        Self::Refusals,
+        Self::SubagentReads,
+        Self::Replay,
+        Self::Searches,
+    ];
 
     /// The name the command line gives the measure.
     #[must_use]
@@ -58,6 +64,7 @@ impl Measure {
             Self::Refusals => "refusals",
             Self::SubagentReads => "subagent-reads",
             Self::Replay => "replay",
+            Self::Searches => "searches",
         }
     }
 

@@ -43,6 +43,10 @@ mod given_a_well_formed_command_line {
                 vec!["replay", "--since", SINCE, "--until", UNTIL],
                 request(Measure::Replay, Some(UNTIL)),
             ),
+            (
+                vec!["searches", "--since", SINCE],
+                request(Measure::Searches, None),
+            ),
             (vec!["--help"], Command::Help),
             (vec!["-h"], Command::Help),
             (vec!["replay", "--since", SINCE, "--help"], Command::Help),

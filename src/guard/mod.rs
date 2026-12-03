@@ -19,9 +19,11 @@
 //! in a language excerpt reads, and the file runs past `SUBAGENT_READ_LINES_MAX` lines.
 //! The shell counts the lines; every other Read passes without its file being opened.
 
+use std::convert::Infallible;
+use std::ops::ControlFlow;
 use std::path::Path;
 
-use tree_sitter::{Node, Parser, TreeCursor};
+use tree_sitter::{Node, Parser, Tree, TreeCursor};
 
 use crate::language::Language;
 
@@ -46,6 +48,20 @@ pub enum Verdict {
 pub struct Denial {
     pub reader: Reader,
     pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimpleCommand {
+    pub program: String,
+    pub arguments: Vec<Option<String>>,
+    pub standard_input: StandardInput,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StandardInput {
+    Inherited,
+    Piped,
+    Redirected,
 }
 
 /// The programs the verdict judges as readers of a file's lines.
@@ -116,6 +132,8 @@ const OUTPUT_OPERATORS: [&str; 5] = [">", ">>", ">|", "&>", "&>>"];
 
 /// The descriptor of standard output, written before a redirect.
 const STANDARD_OUTPUT: &str = "1";
+const INPUT_OPERATOR: &str = "<";
+const STANDARD_INPUT: &str = "0";
 
 /// Reads the tool and what the verdict judges of it from a `PreToolUse` hook's stdin.
 ///
@@ -199,6 +217,45 @@ pub fn read_span(tool_input: &serde_json::Value) -> ReadSpan {
 /// the crate's tests would have caught.
 #[must_use]
 pub fn verdict(command: &str) -> Verdict {
+    let tree = parse(command);
+    let node_count = tree.root_node().descendant_count();
+    let walked = for_each_command(&tree, |node| match judge(node, command, node_count) {
+        Some(denial) => ControlFlow::Break(denial),
+        None => ControlFlow::Continue(()),
+    });
+    match walked {
+        ControlFlow::Break(denial) => Verdict::Deny(denial),
+        ControlFlow::Continue(()) => Verdict::Allow,
+    }
+}
+
+/// # Panics
+///
+/// When the compiled-in shell grammar is one this tree-sitter version cannot load, which
+/// the crate's tests would have caught.
+#[must_use]
+pub fn simple_commands(command: &str) -> Vec<SimpleCommand> {
+    let tree = parse(command);
+    let node_count = tree.root_node().descendant_count();
+    let mut found = Vec::new();
+    let walked = for_each_command(&tree, |node| {
+        if let Some(simple) = simple_command(node, command, node_count) {
+            found.push(simple);
+        }
+        ControlFlow::<Infallible>::Continue(())
+    });
+    match walked {
+        ControlFlow::Continue(()) => {}
+        ControlFlow::Break(never) => match never {},
+    }
+    assert!(
+        found.len() <= node_count,
+        "each simple command is a node of the tree"
+    );
+    found
+}
+
+fn parse(command: &str) -> Tree {
     let mut parser = Parser::new();
     let grammar: tree_sitter::Language = tree_sitter_bash::LANGUAGE.into();
     let loaded = parser.set_language(&grammar);
@@ -209,18 +266,33 @@ pub fn verdict(command: &str) -> Verdict {
     let Some(tree) = parser.parse(command, None) else {
         unreachable!("a parser holding a language and no cancellation returns a tree");
     };
+    assert!(
+        tree.root_node().end_byte() <= command.len(),
+        "the tree spans no more than the text it parsed"
+    );
+    tree
+}
+
+fn for_each_command<'tree, T>(
+    tree: &'tree Tree,
+    mut visit: impl FnMut(Node<'tree>) -> ControlFlow<T>,
+) -> ControlFlow<T> {
     let root = tree.root_node();
+    assert!(
+        root.parent().is_none(),
+        "the walk starts at the tree's root"
+    );
     let node_count = root.descendant_count();
     let mut cursor = tree.walk();
     for _ in 0..=node_count {
         let node = cursor.node();
         if node.kind() == "command" {
-            if let Some(denial) = judge(node, command, node_count) {
-                return Verdict::Deny(denial);
+            if let ControlFlow::Break(value) = visit(node) {
+                return ControlFlow::Break(value);
             }
         }
         if !advance(&mut cursor, node_count) {
-            return Verdict::Allow;
+            return ControlFlow::Continue(());
         }
     }
     unreachable!("the walk visits each of the tree's nodes once and then leaves the root");
@@ -315,6 +387,101 @@ fn judge(command: Node<'_>, source: &str, node_count: usize) -> Option<Denial> {
         reader,
         path: path.text.to_owned(),
     })
+}
+
+fn simple_command(command: Node<'_>, source: &str, node_count: usize) -> Option<SimpleCommand> {
+    assert_eq!(command.kind(), "command", "only a simple command is split");
+    let words = words(command, source)?;
+    let (program, arguments) = program(&words)?;
+    assert!(
+        arguments.len() < words.len(),
+        "the program's own word stands before its arguments"
+    );
+    let values = arguments.iter().map(|word| word.value.clone()).collect();
+    let redirected = redirects_input(command, source);
+    let piped = reads_previous_stage(command, node_count);
+    let standard_input = if redirected {
+        StandardInput::Redirected
+    } else if piped {
+        StandardInput::Piped
+    } else {
+        StandardInput::Inherited
+    };
+    Some(SimpleCommand {
+        program: program.to_owned(),
+        arguments: values,
+        standard_input,
+    })
+}
+
+fn redirects_input(command: Node<'_>, source: &str) -> bool {
+    assert_eq!(
+        command.kind(),
+        "command",
+        "only a simple command reads standard input"
+    );
+    if reads_redirect(command, source) {
+        return true;
+    }
+    let Some(parent) = command.parent() else {
+        return false;
+    };
+    if parent.kind() == "redirected_statement" {
+        if parent.child_by_field_name("body") == Some(command) {
+            reads_redirect(parent, source)
+        } else {
+            false
+        }
+    } else {
+        false
+    }
+}
+
+fn reads_redirect(node: Node<'_>, source: &str) -> bool {
+    assert!(
+        matches!(node.kind(), "command" | "redirected_statement"),
+        "only a command or a redirected statement carries redirects"
+    );
+    let mut cursor = node.walk();
+    for redirect in node.children_by_field_name("redirect", &mut cursor) {
+        match redirect.kind() {
+            "herestring_redirect" | "heredoc_redirect" => return true,
+            "file_redirect" => {
+                if let Some(read) = file_redirect(redirect, source) {
+                    if read.operator == INPUT_OPERATOR {
+                        if read
+                            .descriptor
+                            .is_none_or(|descriptor| descriptor == STANDARD_INPUT)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn reads_previous_stage(command: Node<'_>, node_count: usize) -> bool {
+    assert_eq!(
+        command.kind(),
+        "command",
+        "only a simple command is a stage"
+    );
+    let mut stage = command;
+    for _ in 0..=node_count {
+        let Some(parent) = stage.parent() else {
+            return false;
+        };
+        match parent.kind() {
+            "redirected_statement" => stage = parent,
+            "pipeline" => return !is_first_named_child(parent, stage),
+            _ => return false,
+        }
+    }
+    unreachable!("a node has fewer ancestors than the tree has nodes");
 }
 
 /// The words of a simple command, its name first, each argument node joined to the ones
@@ -451,6 +618,10 @@ fn sends_output_to_file(command: Node<'_>, source: &str, node_count: usize) -> b
 fn is_last_named_child(parent: Node<'_>, node: Node<'_>) -> bool {
     let mut cursor = parent.walk();
     parent.named_children(&mut cursor).last() == Some(node)
+}
+
+fn is_first_named_child(parent: Node<'_>, node: Node<'_>) -> bool {
+    parent.named_child(0) == Some(node)
 }
 
 /// Whether a command's or a redirected statement's own redirects send standard output to

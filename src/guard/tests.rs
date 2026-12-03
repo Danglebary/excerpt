@@ -614,3 +614,167 @@ mod given_a_hook_input {
         ));
     }
 }
+
+mod given_a_command_line {
+    use super::*;
+
+    fn inherited(program: &str, arguments: &[Option<&str>]) -> SimpleCommand {
+        SimpleCommand {
+            program: program.to_owned(),
+            arguments: owned(arguments),
+            standard_input: StandardInput::Inherited,
+        }
+    }
+
+    fn piped(program: &str, arguments: &[Option<&str>]) -> SimpleCommand {
+        SimpleCommand {
+            program: program.to_owned(),
+            arguments: owned(arguments),
+            standard_input: StandardInput::Piped,
+        }
+    }
+
+    fn redirected(program: &str, arguments: &[Option<&str>]) -> SimpleCommand {
+        SimpleCommand {
+            program: program.to_owned(),
+            arguments: owned(arguments),
+            standard_input: StandardInput::Redirected,
+        }
+    }
+
+    fn owned(arguments: &[Option<&str>]) -> Vec<Option<String>> {
+        arguments
+            .iter()
+            .map(|argument| argument.map(str::to_owned))
+            .collect()
+    }
+
+    fn assert_split(rows: &[(&str, Vec<SimpleCommand>)]) {
+        for (command, expected) in rows {
+            assert_eq!(&simple_commands(command), expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn when_split_then_each_program_comes_with_its_argument_values() {
+        assert_split(&[
+            (
+                "rg -n foo src",
+                vec![inherited("rg", &[Some("-n"), Some("foo"), Some("src")])],
+            ),
+            (
+                "rg 'fn plan' src/",
+                vec![inherited("rg", &[Some("fn plan"), Some("src/")])],
+            ),
+            (
+                "rg \"$name\" src",
+                vec![inherited("rg", &[None, Some("src")])],
+            ),
+            ("/usr/bin/rg foo", vec![inherited("rg", &[Some("foo")])]),
+        ]);
+    }
+
+    #[test]
+    fn when_split_behind_a_prefix_then_the_program_after_it_is_returned() {
+        assert_split(&[
+            ("timeout 5 rg foo", vec![inherited("rg", &[Some("foo")])]),
+            (
+                "env A=1 grep -rn x .",
+                vec![inherited("grep", &[Some("-rn"), Some("x"), Some(".")])],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_inside_a_pipeline_then_each_stage_after_the_first_is_piped() {
+        assert_split(&[
+            (
+                "cargo test 2>&1 | rg FAILED",
+                vec![
+                    inherited("cargo", &[Some("test")]),
+                    piped("rg", &[Some("FAILED")]),
+                ],
+            ),
+            (
+                "rg foo src | head -5",
+                vec![
+                    inherited("rg", &[Some("foo"), Some("src")]),
+                    piped("head", &[Some("-5")]),
+                ],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_outside_a_pipeline_then_commands_come_in_document_order_inherited() {
+        assert_split(&[
+            (
+                "a && b; c",
+                vec![
+                    inherited("a", &[]),
+                    inherited("b", &[]),
+                    inherited("c", &[]),
+                ],
+            ),
+            (
+                "echo $(rg foo)",
+                vec![inherited("echo", &[None]), inherited("rg", &[Some("foo")])],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_naming_no_program_then_no_command_is_returned() {
+        assert_split(&[("$tool foo", vec![]), ("", vec![])]);
+    }
+
+    #[test]
+    fn when_split_reading_a_redirect_then_its_standard_input_is_redirected() {
+        assert_split(&[
+            (
+                "grep -q plan <<< \"$x\"",
+                vec![redirected("grep", &[Some("-q"), Some("plan")])],
+            ),
+            (
+                "grep plan < src/a.rs",
+                vec![redirected("grep", &[Some("plan")])],
+            ),
+            (
+                "grep plan <<'EOF'\nfoo\nEOF",
+                vec![redirected("grep", &[Some("plan")])],
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_split_redirecting_only_output_then_its_standard_input_is_inherited() {
+        assert_split(&[
+            (
+                "rg plan src > out.txt",
+                vec![inherited("rg", &[Some("plan"), Some("src")])],
+            ),
+            (
+                "rg plan src 2> errors.txt",
+                vec![inherited("rg", &[Some("plan"), Some("src")])],
+            ),
+        ]);
+    }
+}
+
+mod given_a_command_line_the_shell_grammar_cannot_parse {
+    use super::*;
+
+    const UNPARSABLE: [&str; 1] = [";;"];
+
+    #[test]
+    fn when_judged_then_it_is_allowed() {
+        assert_allowed(&UNPARSABLE);
+    }
+
+    #[test]
+    fn when_split_then_no_command_is_returned() {
+        for command in UNPARSABLE {
+            assert_eq!(simple_commands(command), Vec::new(), "{command}");
+        }
+    }
+}
