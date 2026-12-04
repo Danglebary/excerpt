@@ -2,6 +2,7 @@ use std::ops::ControlFlow;
 
 use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::cli::{Place, UsageFault};
+use crate::exit_code;
 use crate::guard::{Denial, HookInputFault, Reader, SUBAGENT_READ_LINES_MAX, shell_word};
 use crate::item::{Item, Outline};
 use crate::language::{EXTENSIONS, Language};
@@ -796,6 +797,28 @@ pub fn too_many_files(files_max: usize) -> String {
 #[must_use]
 pub fn read_failure(path: &str, error: &str) -> String {
     format!("excerpt: could not read {path}: {error}\n")
+}
+
+pub struct Refusal<'text> {
+    pub failures: &'text str,
+    pub reason: &'text str,
+}
+
+/// # Panics
+///
+/// When the reason is empty, or the reason or the failures do not end their last line.
+#[must_use]
+pub fn refusal_ending(refusal: &Refusal<'_>) -> (u8, String) {
+    let Refusal { failures, reason } = *refusal;
+    assert!(!reason.is_empty(), "a refusal states its reason");
+    assert!(reason.ends_with('\n'), "a refusal's reason ends its line");
+    if failures.is_empty() {
+        (exit_code::REFUSED, reason.to_owned())
+    } else {
+        assert!(failures.ends_with('\n'), "every read failure ends its line");
+        let message = format!("{failures}{reason}");
+        (exit_code::IO, message)
+    }
 }
 
 /// The note `show` prints for a file it skipped, which may have held a match.

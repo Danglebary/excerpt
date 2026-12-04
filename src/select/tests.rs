@@ -5,10 +5,10 @@ fn matches(count: usize) -> Vec<Match> {
     (0..count).map(|item| Match { file: 0, item }).collect()
 }
 
-fn printables(count: usize) -> Vec<Printing> {
+fn printables(count: usize) -> Vec<Disposition> {
     matches(count)
         .into_iter()
-        .map(Printing::Printable)
+        .map(Disposition::Printable)
         .collect()
 }
 
@@ -98,12 +98,17 @@ mod given_matches {
 mod given_files_with_answering_items {
     use super::*;
 
-    fn add(found: &mut Found, file: usize, items: &[usize]) -> bool {
+    struct ShortAnswers<'items> {
+        file: usize,
+        items: &'items [usize],
+    }
+
+    fn add_short_answers(found: &mut Found, short: &ShortAnswers<'_>) -> bool {
         let outline = short_outline(KEPT_MATCHES_MAX);
         let answers = FileAnswers {
-            file,
+            file: short.file,
             outline: &outline,
-            items,
+            items: short.items,
         };
         found.add(&answers)
     }
@@ -114,8 +119,20 @@ mod given_files_with_answering_items {
         let second: Vec<usize> = (0..10).collect();
         let mut found = Found::default();
 
-        let _ = add(&mut found, 0, &first);
-        let _ = add(&mut found, 1, &second);
+        let _ = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 0,
+                items: &first,
+            },
+        );
+        let _ = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 1,
+                items: &second,
+            },
+        );
 
         let mut expected = matches(KEPT_MATCHES_MAX - 5);
         for item in 0..5 {
@@ -134,9 +151,29 @@ mod given_files_with_answering_items {
     fn when_added_then_a_file_is_kept_only_where_one_of_its_items_is() {
         let filling: Vec<usize> = (0..KEPT_MATCHES_MAX - 1).collect();
         let mut found = Found::default();
-        let _ = add(&mut found, 0, &filling);
+        let _ = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 0,
+                items: &filling,
+            },
+        );
 
-        let kept = [add(&mut found, 1, &[7, 8]), add(&mut found, 2, &[3])];
+        let second_kept = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 1,
+                items: &[7, 8],
+            },
+        );
+        let third_kept = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 2,
+                items: &[3],
+            },
+        );
+        let kept = [second_kept, third_kept];
 
         assert_eq!(kept, [true, false]);
     }
@@ -154,7 +191,7 @@ mod given_answering_items_of_differing_lengths {
 
         assert_eq!(
             select(found_in(&outline), false),
-            Selection::Print(vec![Printing::Printable(FIRST)])
+            Selection::Print(vec![Disposition::Printable(FIRST)])
         );
     }
 
@@ -164,7 +201,7 @@ mod given_answering_items_of_differing_lengths {
 
         assert_eq!(
             select(found_in(&outline), false),
-            Selection::Print(vec![Printing::TooLong(FIRST)])
+            Selection::Print(vec![Disposition::TooLong(FIRST)])
         );
     }
 
@@ -174,7 +211,10 @@ mod given_answering_items_of_differing_lengths {
 
         assert_eq!(
             select(found_in(&outline), true),
-            Selection::Print(vec![Printing::Printable(FIRST), Printing::TooLong(SECOND)])
+            Selection::Print(vec![
+                Disposition::Printable(FIRST),
+                Disposition::TooLong(SECOND)
+            ])
         );
     }
 
@@ -189,6 +229,43 @@ mod given_answering_items_of_differing_lengths {
                 count: 2
             }
         );
+    }
+}
+
+mod given_kept_matches_short_of_those_counted {
+    use super::*;
+
+    fn unkept(count: usize) -> Found {
+        Found {
+            kept: Vec::new(),
+            count,
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the kept matches are the first of those counted")]
+    fn when_one_more_file_is_added_then_it_panics() {
+        let mut found = unkept(1);
+        let outline = short_outline(1);
+        let answers = FileAnswers {
+            file: 0,
+            outline: &outline,
+            items: &[0],
+        };
+
+        let _ = found.add(&answers);
+    }
+
+    #[test]
+    #[should_panic(expected = "the kept matches are the first of those counted")]
+    fn when_several_are_selected_without_all_then_it_panics() {
+        let _ = select(unkept(2), false);
+    }
+
+    #[test]
+    #[should_panic(expected = "the kept matches are the first of those counted")]
+    fn when_more_than_all_prints_are_selected_with_all_then_it_panics() {
+        let _ = select(unkept(PRINTED_MATCHES_MAX + 1), true);
     }
 }
 

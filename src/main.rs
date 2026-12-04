@@ -14,10 +14,10 @@ use excerpt::language::Language;
 use excerpt::parallel::{self, ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use excerpt::query::{self, Answer};
 use excerpt::report::{
-    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Resumed, SideBySide, UsesEnd,
-    UsesPage, UsesRequest,
+    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Refusal, Resumed, SideBySide,
+    UsesEnd, UsesPage, UsesRequest,
 };
-use excerpt::select::{self, AtLine, FileAnswers, Found, LineQuery, Match, Printing, Selection};
+use excerpt::select::{self, AtLine, Disposition, FileAnswers, Found, LineQuery, Match, Selection};
 use excerpt::uses::{self, FileUses, Search};
 use excerpt::visited::{Root, Visit, Visited};
 
@@ -94,9 +94,6 @@ enum Sourced<T> {
     Failed(io::Error),
 }
 
-/// The source files under the paths, in walk order, or the code and message that end the
-/// call first: a named path that cannot be read or is not a source file, or more files
-/// than a call reads. A failure inside a directory is a message and the walk goes on.
 struct Collected {
     sources: Vec<Source>,
     failures: String,
@@ -113,12 +110,18 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
         for walked in walker(path) {
             entries = add(entries, 1);
             if entries > ENTRIES_MAX {
-                return Err((exit_code::REFUSED, report::too_many_files(FILES_MAX)));
+                let reason = report::too_many_files(FILES_MAX);
+                let refusal = Refusal {
+                    failures: &failures,
+                    reason: &reason,
+                };
+                return Err(report::refusal_ending(&refusal));
             }
             let entry = match walked {
                 Ok(entry) => entry,
                 Err(error) => {
-                    failures.push_str(&report::read_failure(path, &error.to_string()));
+                    let failure = report::read_failure(path, &error.to_string());
+                    failures.push_str(&failure);
                     continue;
                 }
             };
@@ -132,7 +135,12 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
                 Visit::First => {}
                 Visit::Repeat => continue,
                 Visit::Full => {
-                    return Err((exit_code::REFUSED, report::too_many_files(FILES_MAX)));
+                    let reason = report::too_many_files(FILES_MAX);
+                    let refusal = Refusal {
+                        failures: &failures,
+                        reason: &reason,
+                    };
+                    return Err(report::refusal_ending(&refusal));
                 }
             }
             sources.push(Source {
@@ -146,12 +154,12 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
         }
     }
     if sources.is_empty() {
-        let unwalked = report::no_sources(paths);
-        if failures.is_empty() {
-            return Err((exit_code::REFUSED, unwalked));
-        }
-        failures.push_str(&unwalked);
-        return Err((exit_code::IO, failures));
+        let reason = report::no_sources(paths);
+        let refusal = Refusal {
+            failures: &failures,
+            reason: &reason,
+        };
+        return Err(report::refusal_ending(&refusal));
     }
     Ok(Collected { sources, failures })
 }
@@ -515,15 +523,12 @@ fn run_uses(call: &UsesCall<'_>) -> u8 {
     let walked = match report::resumed(&collected.sources, after, |source| &source.path) {
         Resumed::From(walked) => walked,
         Resumed::Unwalked(place) => {
-            let unwalked = report::unwalked_after(paths, place);
-            let failed = !collected.failures.is_empty();
-            let mut message = collected.failures;
-            message.push_str(&unwalked);
-            let code = if failed {
-                exit_code::IO
-            } else {
-                exit_code::REFUSED
+            let reason = report::unwalked_after(paths, place);
+            let refusal = Refusal {
+                failures: &collected.failures,
+                reason: &reason,
             };
+            let (code, message) = report::refusal_ending(&refusal);
             return emit("", &message, code);
         }
     };
@@ -676,8 +681,6 @@ fn kept(answer: Answer, text: String) -> Kept {
     }
 }
 
-/// Every source's answer in walk order, each answering item kept numbered by its file's
-/// place among the files kept; a file holding no kept item is dropped with its text.
 fn gather(
     collected: Collected,
     answer_source: impl Fn(&Source, String) -> Kept + Sync,
@@ -741,16 +744,17 @@ fn render_selection(
         Selection::Print(chosen) => {
             let mut printed = Vec::new();
             let mut refusal = String::new();
-            for printing in chosen {
-                match printing {
-                    Printing::Printable(matched) => {
+            for disposition in chosen {
+                match disposition {
+                    Disposition::Printable(matched) => {
                         let (file, item) = resolve(loaded, matched);
                         let text = report::item_text(&file.path, file.language, item, &file.text);
                         printed.push(text);
                     }
-                    Printing::TooLong(matched) => {
+                    Disposition::TooLong(matched) => {
                         let (file, _) = resolve(loaded, matched);
-                        refusal.push_str(&too_long(file, matched.item));
+                        let message = too_long(file, matched.item);
+                        refusal.push_str(&message);
                     }
                 }
             }
