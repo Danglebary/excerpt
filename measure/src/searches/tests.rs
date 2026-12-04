@@ -3,11 +3,11 @@ use claude_code_transcript::store::{AgentType, Thread};
 use super::Searches;
 use crate::Full;
 use crate::facts::{Facts, Next, SearchCall};
-use crate::search::{Pattern, Scope, Search};
+use crate::search::{Pattern, Program, Scope, Search};
 use crate::tally::GROUPS_MAX;
 
-const THREAD_HEADER: &str = "thread\tpattern\tscope\tsearches\n";
-const NEXT_HEADER: &str = "pattern\tscope\tnext\tsearches\n";
+const THREAD_HEADER: &str = "thread\tprogram\tpattern\tscope\tsearches\n";
+const NEXT_HEADER: &str = "program\tpattern\tscope\tnext\tsearches\n";
 
 fn subagent(agent_type: &str) -> Thread {
     Thread::Subagent {
@@ -16,11 +16,12 @@ fn subagent(agent_type: &str) -> Thread {
     }
 }
 
-fn searches(calls: &[(Pattern, Scope, Next)]) -> Facts {
+fn searches(calls: &[(Program, Pattern, Scope, Next)]) -> Facts {
     let searches = calls
         .iter()
-        .map(|(pattern, scope, next)| SearchCall {
+        .map(|(program, pattern, scope, next)| SearchCall {
             search: Search {
+                program: *program,
                 pattern: *pattern,
                 scope: *scope,
             },
@@ -40,30 +41,75 @@ mod given_transcripts {
     fn when_tabled_then_each_thread_and_each_next_call_counts_its_searches() {
         let mut tally = Searches::new();
         let main = searches(&[
-            (Pattern::Other, Scope::Tree, Next::NoCall),
-            (Pattern::Identifier, Scope::CodeFiles, Next::Show),
-            (Pattern::Identifier, Scope::CodeFiles, Next::ShellRead),
+            (Program::Rg, Pattern::Other, Scope::Tree, Next::NoCall),
+            (
+                Program::Rg,
+                Pattern::Identifier,
+                Scope::CodeFiles,
+                Next::Show,
+            ),
+            (
+                Program::Rg,
+                Pattern::Identifier,
+                Scope::CodeFiles,
+                Next::ShellRead,
+            ),
         ]);
         let explore = searches(&[
-            (Pattern::Declaration, Scope::OtherFiles, Next::ReadWhole),
-            (Pattern::Identifier, Scope::CodeFiles, Next::Show),
+            (
+                Program::Rg,
+                Pattern::Declaration,
+                Scope::OtherFiles,
+                Next::ReadWhole,
+            ),
+            (
+                Program::Rg,
+                Pattern::Identifier,
+                Scope::CodeFiles,
+                Next::Show,
+            ),
         ]);
         tally.take(&subagent("Explore"), &explore).unwrap();
         tally.take(&Thread::Main, &main).unwrap();
 
         assert_eq!(
             tally.tables(),
-            "thread\tpattern\tscope\tsearches\n\
-             main\tidentifier\tcode files\t2\n\
-             main\tother\ttree\t1\n\
-             Explore\tidentifier\tcode files\t1\n\
-             Explore\tdeclaration\tother files\t1\n\
+            "thread\tprogram\tpattern\tscope\tsearches\n\
+             main\trg\tidentifier\tcode files\t2\n\
+             main\trg\tother\ttree\t1\n\
+             Explore\trg\tidentifier\tcode files\t1\n\
+             Explore\trg\tdeclaration\tother files\t1\n\
              \n\
-             pattern\tscope\tnext\tsearches\n\
-             identifier\tcode files\texcerpt show\t2\n\
-             identifier\tcode files\tshell read\t1\n\
-             declaration\tother files\tRead whole\t1\n\
-             other\ttree\tnone\t1\n"
+             program\tpattern\tscope\tnext\tsearches\n\
+             rg\tidentifier\tcode files\texcerpt show\t2\n\
+             rg\tidentifier\tcode files\tshell read\t1\n\
+             rg\tdeclaration\tother files\tRead whole\t1\n\
+             rg\tother\ttree\tnone\t1\n"
+        );
+    }
+
+    #[test]
+    fn when_programs_search_alike_then_each_program_is_its_own_row() {
+        let mut tally = Searches::new();
+        let main = searches(&[
+            (Program::Uses, Pattern::Identifier, Scope::Tree, Next::Show),
+            (Program::Grep, Pattern::Identifier, Scope::Tree, Next::Uses),
+            (Program::Rg, Pattern::Identifier, Scope::Tree, Next::Uses),
+            (Program::Uses, Pattern::Identifier, Scope::Tree, Next::Show),
+        ]);
+        tally.take(&Thread::Main, &main).unwrap();
+
+        assert_eq!(
+            tally.tables(),
+            "thread\tprogram\tpattern\tscope\tsearches\n\
+             main\trg\tidentifier\ttree\t1\n\
+             main\tgrep\tidentifier\ttree\t1\n\
+             main\texcerpt uses\tidentifier\ttree\t2\n\
+             \n\
+             program\tpattern\tscope\tnext\tsearches\n\
+             rg\tidentifier\ttree\texcerpt uses\t1\n\
+             grep\tidentifier\ttree\texcerpt uses\t1\n\
+             excerpt uses\tidentifier\ttree\texcerpt show\t2\n"
         );
     }
 
@@ -83,6 +129,12 @@ mod given_every_name {
     #[test]
     fn when_tabled_then_each_pattern_scope_and_next_is_named() {
         let rows = [
+            (
+                Pattern::Identifier,
+                Scope::CodeFiles,
+                Next::Uses,
+                "identifier\tcode files\texcerpt uses",
+            ),
             (
                 Pattern::Identifier,
                 Scope::CodeFiles,
@@ -140,11 +192,27 @@ mod given_every_name {
         ];
         for (pattern, scope, next, named) in rows {
             let mut tally = Searches::new();
-            tally
-                .take(&Thread::Main, &searches(&[(pattern, scope, next)]))
-                .unwrap();
+            let one = searches(&[(Program::Rg, pattern, scope, next)]);
+            tally.take(&Thread::Main, &one).unwrap();
 
-            let expected = format!("{NEXT_HEADER}{named}\t1\n");
+            let expected = format!("{NEXT_HEADER}rg\t{named}\t1\n");
+            assert!(tally.tables().ends_with(&expected), "{named}");
+        }
+    }
+
+    #[test]
+    fn when_tabled_then_each_program_is_named() {
+        let rows = [
+            (Program::Rg, "rg"),
+            (Program::Grep, "grep"),
+            (Program::Uses, "excerpt uses"),
+        ];
+        for (program, named) in rows {
+            let mut tally = Searches::new();
+            let one = searches(&[(program, Pattern::Other, Scope::Tree, Next::Other)]);
+            tally.take(&Thread::Main, &one).unwrap();
+
+            let expected = format!("{NEXT_HEADER}{named}\tother\ttree\tother\t1\n");
             assert!(tally.tables().ends_with(&expected), "{named}");
         }
     }
@@ -155,7 +223,7 @@ mod given_more_groups_than_the_bound {
 
     #[test]
     fn when_the_group_past_it_is_counted_then_the_tally_is_full() {
-        let one = searches(&[(Pattern::Identifier, Scope::Tree, Next::Show)]);
+        let one = searches(&[(Program::Rg, Pattern::Identifier, Scope::Tree, Next::Show)]);
         let mut tally = Searches::new();
         for index in 0..GROUPS_MAX {
             let thread = subagent(&format!("type-{index}"));
@@ -187,7 +255,7 @@ mod given_threads_searching_every_pattern_and_scope {
         let mut made = Vec::new();
         for pattern in PATTERNS {
             for scope in SCOPES {
-                made.push((pattern, scope, Next::Show));
+                made.push((Program::Rg, pattern, scope, Next::Show));
             }
         }
         let every = searches(&made);

@@ -1,9 +1,3 @@
-//! What one transcript holds that the measures count: each Bash call naming a code file
-//! and each Read of one, made inside the window, with what its result came to.
-//!
-//! Pure: the shell hands in each line as it reads it, so a transcript replays from fixture
-//! lines.
-
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -11,12 +5,12 @@ use claude_code_transcript::calls::{
     Awaited, CALLS_AWAITING_MAX, Call, Completed, Paired, Pairing, calls_of, results_of,
 };
 use claude_code_transcript::record::{Assistant, Line, ResultPart, ToolResult, ToolUse, User};
-use excerpt::guard::{ReadSpan, SimpleCommand, Verdict, read_span, simple_commands, verdict};
+use excerpt::guard::{ReadSpan, Verdict, read_span, simple_commands, verdict};
 use excerpt::language::{EXTENSIONS, Language};
 use excerpt::report::GUARD_DENIAL_OPENING;
 use serde_json::Value;
 
-use crate::search::{Search, search_of};
+use crate::search::{Search, USES_SUBCOMMAND, excerpt_arguments, search_of};
 use crate::window::Window;
 use crate::{Full, one_more};
 
@@ -30,7 +24,6 @@ const EDIT_TOOL: &str = "Edit";
 const WRITE_TOOL: &str = "Write";
 const MULTI_EDIT_TOOL: &str = "MultiEdit";
 const NOTEBOOK_EDIT_TOOL: &str = "NotebookEdit";
-const EXCERPT_PROGRAM: &str = "excerpt";
 const SHOW_SUBCOMMAND: &str = "show";
 const OUTLINE_SUBCOMMAND: &str = "outline";
 
@@ -79,6 +72,7 @@ pub struct SearchCall {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Next {
+    Uses,
     Show,
     Outline,
     ShellRead,
@@ -470,7 +464,7 @@ fn next_of(tool_use: &ToolUse) -> Next {
         _ => Next::Other,
     };
     match next {
-        Next::Show | Next::Outline | Next::ShellRead | Next::Search => {
+        Next::Uses | Next::Show | Next::Outline | Next::ShellRead | Next::Search => {
             assert_eq!(tool_use.name, BASH_TOOL, "only a Bash call runs a command");
         }
         Next::ReadRanged | Next::ReadWhole => {
@@ -484,13 +478,18 @@ fn next_of(tool_use: &ToolUse) -> Next {
 
 fn next_of_command(command: &str) -> Next {
     let commands = simple_commands(command);
+    let uses = commands
+        .iter()
+        .any(|simple| excerpt_arguments(simple, USES_SUBCOMMAND).is_some());
     let shows = commands
         .iter()
-        .any(|simple| runs_excerpt(simple, SHOW_SUBCOMMAND));
+        .any(|simple| excerpt_arguments(simple, SHOW_SUBCOMMAND).is_some());
     let outlines = commands
         .iter()
-        .any(|simple| runs_excerpt(simple, OUTLINE_SUBCOMMAND));
-    let next = if shows {
+        .any(|simple| excerpt_arguments(simple, OUTLINE_SUBCOMMAND).is_some());
+    let next = if uses {
+        Next::Uses
+    } else if shows {
         Next::Show
     } else if outlines {
         Next::Outline
@@ -502,29 +501,18 @@ fn next_of_command(command: &str) -> Next {
         Next::Other
     };
     if shows {
-        assert_eq!(next, Next::Show, "a command running show is a show");
+        assert!(
+            matches!(next, Next::Show | Next::Uses),
+            "a command running show is a show or a uses"
+        );
     }
     if next == Next::Outline {
         assert!(outlines, "an outline runs excerpt outline");
     }
-    next
-}
-
-fn runs_excerpt(simple: &SimpleCommand, subcommand: &str) -> bool {
-    let mut words = Vec::with_capacity(one_more(simple.arguments.len()));
-    words.push(Some(simple.program.as_str()));
-    for argument in &simple.arguments {
-        words.push(argument.as_deref());
+    if next == Next::Uses {
+        assert!(uses, "a uses runs excerpt uses");
     }
-    assert_eq!(
-        words.len(),
-        one_more(simple.arguments.len()),
-        "the words are the program and each argument"
-    );
-    words.windows(2).any(|pair| match pair {
-        [Some(EXCERPT_PROGRAM), Some(word)] => *word == subcommand,
-        _ => false,
-    })
+    next
 }
 
 /// Whether `command` names a file in a language excerpt reads: one of its extensions,
