@@ -17,7 +17,7 @@ use excerpt::report::{
     self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, SideBySide, UsesEnd, UsesPage,
     UsesRequest,
 };
-use excerpt::select::{self, Found, Holding, Match, Selection};
+use excerpt::select::{self, AtLine, Found, LineQuery, Match, Selection};
 use excerpt::uses::{self, FileUses, Name, Search};
 use excerpt::visited::{Root, Visit, Visited};
 
@@ -636,25 +636,24 @@ fn run_show_place(place: &Place) -> u8 {
 }
 
 fn render_place(place: &Place, loaded: &Loaded) -> (String, String) {
-    let line_count = loaded.text.lines().count();
-    if place.line > line_count {
-        return (String::new(), report::past_end(place, line_count));
-    }
     let items = &loaded.outline.items;
-    match select::holding(items, place.line) {
-        Holding::Innermost(index) => {
+    let query = LineQuery {
+        items,
+        text: &loaded.text,
+        line: place.line,
+    };
+    match select::at_line(&query) {
+        AtLine::PastEnd { line_count } => (String::new(), report::past_end(place, line_count)),
+        AtLine::Printable(index) => {
             let Some(item) = items.get(index) else {
                 unreachable!("the innermost item is one of its file's outline");
             };
-            if select::printable(item) {
-                let text = report::item_text(&loaded.path, loaded.language, item, &loaded.text);
-                (text, String::new())
-            } else {
-                (String::new(), too_long(loaded, index))
-            }
+            let text = report::item_text(&loaded.path, loaded.language, item, &loaded.text);
+            (text, String::new())
         }
-        Holding::Unheld => (String::new(), report::unheld(place)),
-        Holding::SideBySide {
+        AtLine::TooLong(index) => (String::new(), too_long(loaded, index)),
+        AtLine::Unheld => (String::new(), report::unheld(place)),
+        AtLine::SideBySide {
             items: side_by_side,
             count,
         } => {
