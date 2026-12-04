@@ -14,10 +14,10 @@ use excerpt::language::Language;
 use excerpt::parallel::{self, ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use excerpt::query::{self, Answer};
 use excerpt::report::{
-    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Resumed, SideBySide, UsesEnd,
-    UsesPage, UsesRequest,
+    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Refusal, Resumed, SideBySide,
+    UsesEnd, UsesPage, UsesRequest,
 };
-use excerpt::select::{self, AtLine, Found, LineQuery, Match, Selection};
+use excerpt::select::{self, AtLine, Disposition, FileAnswers, Found, LineQuery, Match, Selection};
 use excerpt::uses::{self, FileUses, Search};
 use excerpt::visited::{Root, Visit, Visited};
 
@@ -94,15 +94,77 @@ enum Sourced<T> {
     Failed(io::Error),
 }
 
-/// The source files under the paths, in walk order, or the code and message that end the
-/// call first: a named path that cannot be read or is not a source file, or more files
-/// than a call reads. A failure inside a directory is a message and the walk goes on.
 struct Collected {
     sources: Vec<Source>,
     failures: String,
 }
 
 fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
+    let roots = resolve_roots(paths)?;
+    assert_eq!(roots.len(), paths.len(), "every path has its root");
+    let mut sources = Vec::new();
+    let mut failures = String::new();
+    let mut entries: usize = 0;
+    let mut visited = Visited::new(FILES_MAX);
+    for (path, root) in paths.iter().zip(&roots) {
+        for walked in walker(path) {
+            entries = add(entries, 1);
+            if entries > ENTRIES_MAX {
+                let reason = report::too_many_files(FILES_MAX);
+                let refusal = Refusal {
+                    failures: &failures,
+                    reason: &reason,
+                };
+                return Err(report::refusal_ending(&refusal));
+            }
+            let entry = match walked {
+                Ok(entry) => entry,
+                Err(error) => {
+                    let failure = report::read_failure(path, &error.to_string());
+                    failures.push_str(&failure);
+                    continue;
+                }
+            };
+            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let Some(language) = Language::of_path(entry.path()) else {
+                continue;
+            };
+            match visited.visit(root.key(entry.path())) {
+                Visit::First => {}
+                Visit::Repeat => continue,
+                Visit::Full => {
+                    let reason = report::too_many_files(FILES_MAX);
+                    let refusal = Refusal {
+                        failures: &failures,
+                        reason: &reason,
+                    };
+                    return Err(report::refusal_ending(&refusal));
+                }
+            }
+            sources.push(Source {
+                path: shown_path(entry.path()),
+                language,
+            });
+            assert!(
+                sources.len() <= FILES_MAX,
+                "each source is a distinct visited file"
+            );
+        }
+    }
+    if sources.is_empty() {
+        let reason = report::no_sources(paths);
+        let refusal = Refusal {
+            failures: &failures,
+            reason: &reason,
+        };
+        return Err(report::refusal_ending(&refusal));
+    }
+    Ok(Collected { sources, failures })
+}
+
+fn resolve_roots(paths: &[String]) -> Result<Vec<Root>, (u8, String)> {
     let mut roots = Vec::new();
     for path in paths {
         let metadata = match fs::metadata(path) {
@@ -114,8 +176,10 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
                 ));
             }
         };
-        if metadata.is_file() && Language::of_path(Path::new(path)).is_none() {
-            return Err((exit_code::REFUSED, report::unsupported(path)));
+        if metadata.is_file() {
+            if Language::of_path(Path::new(path)).is_none() {
+                return Err((exit_code::REFUSED, report::unsupported(path)));
+            }
         }
         let canonical = match fs::canonicalize(path) {
             Ok(canonical) => canonical,
@@ -132,50 +196,7 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
         });
     }
     assert_eq!(roots.len(), paths.len(), "every path has its root");
-    let mut sources = Vec::new();
-    let mut failures = String::new();
-    let mut entries: usize = 0;
-    let mut visited = Visited::new(FILES_MAX);
-    for (path, root) in paths.iter().zip(&roots) {
-        for walked in walker(path) {
-            entries = add(entries, 1);
-            if entries > ENTRIES_MAX {
-                return Err((exit_code::REFUSED, report::too_many_files(FILES_MAX)));
-            }
-            let entry = match walked {
-                Ok(entry) => entry,
-                Err(error) => {
-                    failures.push_str(&report::read_failure(path, &error.to_string()));
-                    continue;
-                }
-            };
-            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-                continue;
-            }
-            let Some(language) = Language::of_path(entry.path()) else {
-                continue;
-            };
-            match visited.visit(root.key(entry.path())) {
-                Visit::First => {}
-                Visit::Repeat => continue,
-                Visit::Full => {
-                    return Err((exit_code::REFUSED, report::too_many_files(FILES_MAX)));
-                }
-            }
-            sources.push(Source {
-                path: shown_path(entry.path()),
-                language,
-            });
-            assert!(
-                sources.len() <= FILES_MAX,
-                "each source is a distinct visited file"
-            );
-        }
-    }
-    if sources.is_empty() {
-        return Err((exit_code::REFUSED, report::no_sources(paths)));
-    }
-    Ok(Collected { sources, failures })
+    Ok(roots)
 }
 
 /// A walk of one path as git sees it, every option stated: hidden files and whatever
@@ -502,15 +523,12 @@ fn run_uses(call: &UsesCall<'_>) -> u8 {
     let walked = match report::resumed(&collected.sources, after, |source| &source.path) {
         Resumed::From(walked) => walked,
         Resumed::Unwalked(place) => {
-            let unwalked = report::unwalked_after(paths, place);
-            let failed = !collected.failures.is_empty();
-            let mut message = collected.failures;
-            message.push_str(&unwalked);
-            let code = if failed {
-                exit_code::IO
-            } else {
-                exit_code::REFUSED
+            let reason = report::unwalked_after(paths, place);
+            let refusal = Refusal {
+                failures: &collected.failures,
+                reason: &reason,
             };
+            let (code, message) = report::refusal_ending(&refusal);
             return emit("", &message, code);
         }
     };
@@ -663,8 +681,6 @@ fn kept(answer: Answer, text: String) -> Kept {
     }
 }
 
-/// Every source's answer in walk order, each answering item kept numbered by its file's
-/// place among the files kept; a file holding no kept item is dropped with its text.
 fn gather(
     collected: Collected,
     answer_source: impl Fn(&Source, String) -> Kept + Sync,
@@ -684,7 +700,12 @@ fn gather(
                 text,
             }) => {
                 let file = gathered.loaded.len();
-                if gathered.found.add(file, &items) {
+                let answers = FileAnswers {
+                    file,
+                    outline: &outline.items,
+                    items: &items,
+                };
+                if gathered.found.add(&answers) {
                     gathered.loaded.push(Loaded {
                         path: source.path.clone(),
                         language: source.language,
@@ -713,8 +734,6 @@ fn gather(
     gathered
 }
 
-/// What `show` prints for a selection, and the refusal it reports, empty when there is
-/// none.
 fn render_selection(
     name: &str,
     paths: &[String],
@@ -725,17 +744,18 @@ fn render_selection(
         Selection::Print(chosen) => {
             let mut printed = Vec::new();
             let mut refusal = String::new();
-            for matched in chosen {
-                let (file, item) = resolve(loaded, matched);
-                if select::printable(item) {
-                    printed.push(report::item_text(
-                        &file.path,
-                        file.language,
-                        item,
-                        &file.text,
-                    ));
-                } else {
-                    refusal.push_str(&too_long(file, matched.item));
+            for disposition in chosen {
+                match disposition {
+                    Disposition::Printable(matched) => {
+                        let (file, item) = resolve(loaded, matched);
+                        let text = report::item_text(&file.path, file.language, item, &file.text);
+                        printed.push(text);
+                    }
+                    Disposition::TooLong(matched) => {
+                        let (file, _) = resolve(loaded, matched);
+                        let message = too_long(file, matched.item);
+                        refusal.push_str(&message);
+                    }
                 }
             }
             (printed.join("\n"), refusal)

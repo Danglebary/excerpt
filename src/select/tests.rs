@@ -1,15 +1,40 @@
 use super::*;
+use crate::item::{Item, Kind, Lines};
 
 fn matches(count: usize) -> Vec<Match> {
     (0..count).map(|item| Match { file: 0, item }).collect()
 }
 
-/// `count` items of one file found.
-fn found(count: usize) -> Found {
-    let items: Vec<usize> = (0..count).collect();
+fn printables(count: usize) -> Vec<Disposition> {
+    matches(count)
+        .into_iter()
+        .map(Disposition::Printable)
+        .collect()
+}
+
+fn spanning(count: usize) -> Item {
+    Item::unspanned(Kind::Fn, vec!["long".to_owned()], Lines::new(1, count))
+}
+
+fn short_outline(count: usize) -> Vec<Item> {
+    (0..count).map(|_| spanning(1)).collect()
+}
+
+fn found_in(outline: &[Item]) -> Found {
+    let items: Vec<usize> = (0..outline.len()).collect();
+    let answers = FileAnswers {
+        file: 0,
+        outline,
+        items: &items,
+    };
     let mut found = Found::default();
-    let _ = found.add(0, &items);
+    let _ = found.add(&answers);
     found
+}
+
+fn found(count: usize) -> Found {
+    let outline = short_outline(count);
+    found_in(&outline)
 }
 
 mod given_matches {
@@ -22,7 +47,7 @@ mod given_matches {
 
     #[test]
     fn when_one_answers_then_it_is_printed() {
-        assert_eq!(select(found(1), false), Selection::Print(matches(1)));
+        assert_eq!(select(found(1), false), Selection::Print(printables(1)));
     }
 
     #[test]
@@ -38,7 +63,7 @@ mod given_matches {
 
     #[test]
     fn when_several_answer_with_all_then_each_is_printed() {
-        assert_eq!(select(found(2), true), Selection::Print(matches(2)));
+        assert_eq!(select(found(2), true), Selection::Print(printables(2)));
     }
 
     #[test]
@@ -52,7 +77,7 @@ mod given_matches {
     fn when_exactly_as_many_answer_as_all_prints_then_each_is_printed() {
         assert_eq!(
             select(found(PRINTED_MATCHES_MAX), true),
-            Selection::Print(matches(PRINTED_MATCHES_MAX))
+            Selection::Print(printables(PRINTED_MATCHES_MAX))
         );
     }
 
@@ -73,14 +98,41 @@ mod given_matches {
 mod given_files_with_answering_items {
     use super::*;
 
+    struct ShortAnswers<'items> {
+        file: usize,
+        items: &'items [usize],
+    }
+
+    fn add_short_answers(found: &mut Found, short: &ShortAnswers<'_>) -> bool {
+        let outline = short_outline(KEPT_MATCHES_MAX);
+        let answers = FileAnswers {
+            file: short.file,
+            outline: &outline,
+            items: short.items,
+        };
+        found.add(&answers)
+    }
+
     #[test]
     fn when_added_then_the_first_items_are_kept_across_files_and_every_one_is_counted() {
         let first: Vec<usize> = (0..KEPT_MATCHES_MAX - 5).collect();
         let second: Vec<usize> = (0..10).collect();
         let mut found = Found::default();
 
-        let _ = found.add(0, &first);
-        let _ = found.add(1, &second);
+        let _ = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 0,
+                items: &first,
+            },
+        );
+        let _ = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 1,
+                items: &second,
+            },
+        );
 
         let mut expected = matches(KEPT_MATCHES_MAX - 5);
         for item in 0..5 {
@@ -99,21 +151,126 @@ mod given_files_with_answering_items {
     fn when_added_then_a_file_is_kept_only_where_one_of_its_items_is() {
         let filling: Vec<usize> = (0..KEPT_MATCHES_MAX - 1).collect();
         let mut found = Found::default();
-        let _ = found.add(0, &filling);
+        let _ = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 0,
+                items: &filling,
+            },
+        );
 
-        let kept = [found.add(1, &[7, 8]), found.add(2, &[3])];
+        let second_kept = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 1,
+                items: &[7, 8],
+            },
+        );
+        let third_kept = add_short_answers(
+            &mut found,
+            &ShortAnswers {
+                file: 2,
+                items: &[3],
+            },
+        );
+        let kept = [second_kept, third_kept];
 
         assert_eq!(kept, [true, false]);
     }
 }
 
+mod given_answering_items_of_differing_lengths {
+    use super::*;
+
+    const FIRST: Match = Match { file: 0, item: 0 };
+    const SECOND: Match = Match { file: 0, item: 1 };
+
+    #[test]
+    fn when_one_spanning_the_most_lines_a_show_prints_is_selected_then_it_is_printable() {
+        let outline = [spanning(ITEM_LINES_MAX)];
+
+        assert_eq!(
+            select(found_in(&outline), false),
+            Selection::Print(vec![Disposition::Printable(FIRST)])
+        );
+    }
+
+    #[test]
+    fn when_one_longer_than_a_show_prints_is_selected_then_it_is_too_long() {
+        let outline = [spanning(ITEM_LINES_MAX + 1)];
+
+        assert_eq!(
+            select(found_in(&outline), false),
+            Selection::Print(vec![Disposition::TooLong(FIRST)])
+        );
+    }
+
+    #[test]
+    fn when_a_short_and_a_long_one_are_selected_with_all_then_each_has_its_own_outcome() {
+        let outline = [spanning(1), spanning(ITEM_LINES_MAX + 1)];
+
+        assert_eq!(
+            select(found_in(&outline), true),
+            Selection::Print(vec![
+                Disposition::Printable(FIRST),
+                Disposition::TooLong(SECOND)
+            ])
+        );
+    }
+
+    #[test]
+    fn when_a_short_and_a_long_one_are_selected_without_all_then_both_are_listed() {
+        let outline = [spanning(1), spanning(ITEM_LINES_MAX + 1)];
+
+        assert_eq!(
+            select(found_in(&outline), false),
+            Selection::Several {
+                matches: vec![FIRST, SECOND],
+                count: 2
+            }
+        );
+    }
+}
+
+mod given_kept_matches_short_of_those_counted {
+    use super::*;
+
+    fn unkept(count: usize) -> Found {
+        Found {
+            kept: Vec::new(),
+            count,
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the kept matches are the first of those counted")]
+    fn when_one_more_file_is_added_then_it_panics() {
+        let mut found = unkept(1);
+        let outline = short_outline(1);
+        let answers = FileAnswers {
+            file: 0,
+            outline: &outline,
+            items: &[0],
+        };
+
+        let _ = found.add(&answers);
+    }
+
+    #[test]
+    #[should_panic(expected = "the kept matches are the first of those counted")]
+    fn when_several_are_selected_without_all_then_it_panics() {
+        let _ = select(unkept(2), false);
+    }
+
+    #[test]
+    #[should_panic(expected = "the kept matches are the first of those counted")]
+    fn when_more_than_all_prints_are_selected_with_all_then_it_panics() {
+        let _ = select(unkept(PRINTED_MATCHES_MAX + 1), true);
+    }
+}
+
 mod given_an_item {
     use super::*;
-    use crate::item::{Item, Kind, Lines};
-
-    fn spanning(count: usize) -> Item {
-        Item::unspanned(Kind::Fn, vec!["long".to_owned()], Lines::new(1, count))
-    }
 
     #[test]
     fn when_it_spans_the_most_lines_a_show_prints_then_it_is_printable() {
