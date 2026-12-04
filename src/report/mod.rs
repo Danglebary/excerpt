@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::cli::{Place, UsageFault};
 use crate::guard::{Denial, HookInputFault, Reader, SUBAGENT_READ_LINES_MAX, shell_word};
 use crate::item::{Item, Outline};
@@ -895,8 +896,16 @@ pub struct File<'file> {
     pub entry: Entry<'file>,
 }
 
+/// # Panics
+///
+/// When the denial names an empty path, which would render `excerpt show :LINE`, a
+/// command the grammar reads as a name.
 #[must_use]
 pub fn guard_denial(denial: &Denial) -> String {
+    assert!(
+        !denial.path.is_empty(),
+        "a denial names the file it blocked"
+    );
     let read = match denial.reader {
         Reader::SedRange => "a `sed -n` line-range read",
         Reader::AwkRange => "an `awk` line-number read",
@@ -906,7 +915,7 @@ pub fn guard_denial(denial: &Denial) -> String {
         Reader::Cat => "a `cat` read",
     };
     let path = &denial.path;
-    format!(
+    let message = format!(
         "{GUARD_DENIAL_OPENING}{read} of {path}.\n\
          Read code by item instead:\n\
          \x20 excerpt outline {path}\n\
@@ -917,13 +926,27 @@ pub fn guard_denial(denial: &Denial) -> String {
          the line wanted, such as the first line of a blocked range, prints the item holding \
          it. A line no item holds, such as an import, is read with the Read tool's offset \
          and limit.\n"
-    )
+    );
+    assert!(
+        message.starts_with(GUARD_DENIAL_OPENING),
+        "a denial opens as every refusal the hook writes does"
+    );
+    assert!(message.ends_with('\n'), "a denial ends its last line");
+    message
 }
 
+/// # Panics
+///
+/// When the brief runs past `ADDITIONAL_CONTEXT_CHARACTERS_MAX`, where the subagent would
+/// see a preview cut short.
 #[must_use]
 pub fn subagent_brief() -> String {
     let extensions = extension_list();
-    format!(
+    assert!(
+        !extensions.is_empty(),
+        "the brief names the extensions excerpt reads"
+    );
+    let brief = format!(
         "Read Rust and TypeScript code ({extensions}) by item with excerpt:\n\
          \x20 excerpt outline PATH\n\
          \x20 excerpt show NAME [PATH]\n\
@@ -938,7 +961,14 @@ pub fn subagent_brief() -> String {
          numbers, `head`, `tail`, or `cat`, and refuses a Read of one past \
          {SUBAGENT_READ_LINES_MAX} lines that names no offset or limit. A line no item holds, \
          such as an import, is read with the Read tool's offset and limit.\n"
-    )
+    );
+    let characters = brief.chars().count();
+    assert!(
+        characters <= ADDITIONAL_CONTEXT_CHARACTERS_MAX,
+        "the brief runs to {characters} characters, past what Claude Code adds whole"
+    );
+    assert!(brief.ends_with('\n'), "the brief ends its last line");
+    brief
 }
 
 #[must_use]
