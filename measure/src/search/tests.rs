@@ -269,6 +269,10 @@ mod given_an_excerpt_uses_command {
                 "just excerpt uses --after src/a.rs:12 plan src/plan.rs",
                 uses(Pattern::Identifier, Scope::CodeFiles),
             ),
+            (
+                "excerpt uses plan src --after \"$PLACE\"",
+                uses(Pattern::Identifier, Scope::Tree),
+            ),
         ];
 
         for (command, expected) in rows {
@@ -285,6 +289,10 @@ mod given_an_excerpt_uses_command {
             "excerpt uses plan --after",
             "excerpt uses --bogus plan",
             "excerpt uses --after=src/a.rs:12 plan",
+            "excerpt uses plan --after src/a.rs",
+            "excerpt uses plan --after a.rs:0",
+            "excerpt uses plan --after a.rs:1 --after a.rs:2",
+            "excerpt uses 'fn plan'",
         ];
 
         for command in rows {

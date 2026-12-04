@@ -693,6 +693,19 @@ mod given_the_help {
             assert!(HELP.contains(form), "{form}");
         }
     }
+
+    #[test]
+    fn when_read_then_exit_1_names_both_ways_a_resumed_uses_call_is_refused() {
+        let words: Vec<&str> = HELP.split_whitespace().collect();
+        let flowed = words.join(" ");
+        let refusals = [
+            "no line uses the name or none past the --after line",
+            "the walk does not reach the --after file",
+        ];
+        for refusal in refusals {
+            assert!(flowed.contains(refusal), "{refusal}");
+        }
+    }
 }
 
 mod given_a_uses_page {
@@ -895,21 +908,64 @@ mod given_a_uses_page {
         );
     }
 
+    fn crowded_line(number: usize, entry_count: usize) -> Vec<UseLine> {
+        (0..entry_count)
+            .map(|index| {
+                let header = format!("src/a.rs:{number}-{number} fn f{index}");
+                use_line(number, &in_item(&header))
+            })
+            .collect()
+    }
+
     #[test]
-    fn when_one_line_holds_more_entries_than_the_bound_then_the_first_page_prints_the_bound_and_resumes_past_it()
+    fn when_one_line_holds_more_entries_than_the_bound_then_the_bound_is_printed_and_the_rest_counted()
+     {
+        let rows = [
+            (
+                1,
+                "  (1 more item holding uses on line 1, left out at the page's bound of 100)",
+            ),
+            (
+                5,
+                "  (5 more items holding uses on line 1, left out at the page's bound of 100)",
+            ),
+        ];
+        for (left_out, mark) in rows {
+            let paths = src();
+            let entry_count = USES_LINES_MAX.checked_add(left_out).unwrap();
+            let mut page = UsesPage::new(request(&paths, None));
+
+            let pushed = page.push(
+                "src/a.rs",
+                &searched(crowded_line(1, entry_count), Vec::new()),
+            );
+            let text = printed(page.finish());
+
+            assert!(pushed.is_continue(), "{text}");
+            let mut expected = Vec::new();
+            for index in 0..USES_LINES_MAX {
+                expected.push(format!("src/a.rs:1-1 fn f{index}"));
+                expected.push(numbered(1));
+            }
+            expected.push(mark.to_owned());
+            expected.push(COUNTS_NONE.to_owned());
+            assert_eq!(text, joined(&expected));
+        }
+    }
+
+    #[test]
+    fn when_a_line_holding_more_entries_than_the_bound_has_a_line_after_it_then_the_next_page_resumes_past_it()
      {
         let paths = src();
-        let lines: Vec<UseLine> = (0..=USES_LINES_MAX)
-            .map(|index| use_line(1, &in_item(&format!("src/a.rs:1-1 struct S{index}"))))
-            .collect();
+        let entry_count = USES_LINES_MAX.checked_add(5).unwrap();
+        let mut lines = crowded_line(1, entry_count);
+        lines.push(use_line(2, &Enclosing::File));
         let mut page = UsesPage::new(request(&paths, None));
 
-        assert!(
-            page.push("src/a.rs", &searched(lines, Vec::new()))
-                .is_break()
-        );
+        let pushed = page.push("src/a.rs", &searched(lines, Vec::new()));
         let text = printed(page.finish());
 
+        assert!(pushed.is_break(), "{text}");
         let use_lines = text.lines().filter(|line| line.contains('\t')).count();
         assert_eq!(use_lines, USES_LINES_MAX);
         assert_eq!(
@@ -1038,5 +1094,66 @@ mod given_a_uses_page {
             unwalked_after(&paths, &after),
             "excerpt: --after names src/gone.rs, which the walk of src does not reach; pass a path as uses printed it\n"
         );
+    }
+}
+
+mod given_a_resume_point {
+    use super::*;
+
+    const SOURCES: [&str; 3] = ["src/a.rs", "src/b.rs", "src/c.rs"];
+
+    fn path_of<'source>(source: &'source &str) -> &'source str {
+        source
+    }
+
+    fn place(path: &str) -> Place {
+        Place {
+            path: path.to_owned(),
+            line: 4,
+        }
+    }
+
+    #[test]
+    fn when_absent_then_every_source_is_walked() {
+        assert_eq!(
+            resumed(&SOURCES, None, path_of),
+            Resumed::From(&SOURCES[..])
+        );
+    }
+
+    #[test]
+    fn when_it_names_a_walked_file_then_the_walk_resumes_at_that_file() {
+        let after = place("src/b.rs");
+        assert_eq!(
+            resumed(&SOURCES, Some(&after), path_of),
+            Resumed::From(&SOURCES[1..])
+        );
+    }
+
+    #[test]
+    fn when_it_names_a_file_the_walk_does_not_reach_then_it_is_unwalked() {
+        let after = place("src/gone.rs");
+        assert_eq!(
+            resumed(&SOURCES, Some(&after), path_of),
+            Resumed::Unwalked(&after)
+        );
+    }
+}
+
+mod given_a_uses_name {
+    use super::*;
+    use crate::uses;
+
+    #[test]
+    fn when_shaped_then_a_qualified_name_carries_its_last_segment() {
+        let rows = [
+            ("plan", NameShape::Bare),
+            ("Plan::new", NameShape::Qualified { last: "new" }),
+            ("Service.run", NameShape::Qualified { last: "run" }),
+        ];
+        for (text, expected) in rows {
+            let name = uses::parse(text).unwrap();
+            assert_eq!(NameShape::of(&name), expected, "{text}");
+        }
     }
 }

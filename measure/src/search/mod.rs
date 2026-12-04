@@ -1,8 +1,10 @@
 use std::path::Path;
 
+use excerpt::cli::{Command, parse_arguments};
 use excerpt::guard::{SimpleCommand, StandardInput, simple_commands};
 use excerpt::item::Kind;
 use excerpt::language::Language;
+use excerpt::uses;
 
 use crate::search_arguments::{SearchArguments, Searcher, read, searcher_of};
 
@@ -46,8 +48,7 @@ pub const USES_SUBCOMMAND: &str = "uses";
 const SEARCH_WORDS: [&str; 3] = ["rg", "grep", USES_SUBCOMMAND];
 const EXCERPT_PROGRAM: &str = "excerpt";
 const EXCERPT_WORDS: usize = 2;
-const AFTER_FLAG: &str = "--after";
-const FLAG_OPENING: char = '-';
+const EXPANSION_PLACEHOLDER: &str = "\0:1";
 const CURRENT_DIRECTORY: &str = ".";
 const PARENT_DIRECTORY: &str = "..";
 const PATH_SEPARATOR: char = '/';
@@ -164,40 +165,42 @@ fn searched_by(simple: &SimpleCommand) -> Option<Searched> {
 }
 
 fn uses_searched(words: &[Option<String>]) -> Option<Searched> {
-    let mut operands: Vec<Option<String>> = Vec::new();
-    let mut awaiting_place = false;
+    let mut arguments = vec![USES_SUBCOMMAND.to_owned()];
     for word in words {
-        if awaiting_place {
-            awaiting_place = false;
-        } else {
-            match word.as_deref() {
-                Some(AFTER_FLAG) => awaiting_place = true,
-                Some(text) if is_flag(text) => return None,
-                Some(_) | None => operands.push(word.clone()),
-            }
+        let argument = word
+            .clone()
+            .unwrap_or_else(|| EXPANSION_PLACEHOLDER.to_owned());
+        arguments.push(argument);
+    }
+    assert!(
+        arguments.len() > words.len(),
+        "the subcommand leads the words"
+    );
+    let (name, paths) = match parse_arguments(&arguments) {
+        Ok(Command::Uses { name, paths, .. }) => (name, paths),
+        Ok(other) => unreachable!("a call opening with uses parses as uses: {other:?}"),
+        Err(_) => return None,
+    };
+    let pattern = expanded(name);
+    if let Some(text) = pattern.as_deref() {
+        if uses::parse(text).is_err() {
+            return None;
         }
     }
-    if awaiting_place {
-        return None;
-    }
-    assert!(operands.len() <= words.len(), "each operand is a word");
-    let mut remaining = operands.into_iter();
-    let name = remaining.next()?;
-    let paths: Vec<Option<String>> = remaining.collect();
-    assert!(paths.len() < words.len(), "the name is no path");
+    let named: Vec<Option<String>> = paths.into_iter().map(expanded).collect();
+    assert!(!named.is_empty(), "a uses call walks at least one path");
     Some(Searched {
         program: Program::Uses,
-        patterns: vec![name],
-        paths,
+        patterns: vec![pattern],
+        paths: named,
     })
 }
 
-fn is_flag(word: &str) -> bool {
-    let opens_flag = word.starts_with(FLAG_OPENING);
-    if opens_flag {
-        word != STANDARD_INPUT_PATH
+fn expanded(argument: String) -> Option<String> {
+    if argument == EXPANSION_PLACEHOLDER {
+        None
     } else {
-        false
+        Some(argument)
     }
 }
 
