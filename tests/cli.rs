@@ -2,7 +2,8 @@ use std::fmt::Write as _;
 use std::fs;
 
 use excerpt::parallel::{ATTEMPT_INPUT_BYTES_MAX, WORKERS_MAX};
-use excerpt::report::{LISTED_MATCHES_MAX, OUTLINE_ITEMS_MAX};
+use excerpt::report::{LISTED_MATCHES_MAX, OUTLINE_ITEMS_MAX, USES_LINES_MAX};
+use excerpt::uses::USE_LINE_BYTES_MAX;
 use support::{Scratch, bash_call, lines, read_call, run, run_with_input};
 
 #[cfg(test)]
@@ -929,6 +930,221 @@ mod given_brief {
         assert_eq!(
             output["hookSpecificOutput"]["additionalContext"],
             excerpt::report::subagent_brief()
+        );
+    }
+}
+
+mod given_uses {
+    use super::*;
+
+    const NO_TEXT_MATCH: &str = "(0 text matches of `plan` in comments, strings, and the like)";
+    const NEXT_PAGE_PREFIX: &str = "more uses stand; the next page is: excerpt ";
+
+    fn calls(count: usize) -> String {
+        let mut text = String::from("fn run() {\n");
+        for _ in 0..count {
+            text.push_str("    plan();\n");
+        }
+        text.push_str("}\n");
+        text
+    }
+
+    fn use_line_count(stdout: &str) -> usize {
+        stdout.lines().filter(|line| line.contains('\t')).count()
+    }
+
+    #[test]
+    fn when_a_method_uses_the_name_then_the_line_is_printed_under_the_method() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "fold.rs",
+            "pub struct Fold;\n\nimpl Fold {\n    pub fn new() -> Self {\n        plan();\n        Self\n    }\n}\n",
+        );
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("fold.rs:4-7 fn Fold::new\n     5\t        plan();\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_an_impl_s_own_lines_surround_its_method_then_each_stretch_is_headed_by_its_item() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "fold.rs",
+            "impl From<Plan> for Fold {\n    fn from(plan: Plan) -> Self {\n        Fold\n    }\n    delegate!(Plan);\n}\n",
+        );
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "Plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            "fold.rs:1-6 impl From for Fold\n     1\timpl From<Plan> for Fold {\nfold.rs:2-4 fn Fold::from\n     2\t    fn from(plan: Plan) -> Self {\nfold.rs:1-6 impl From for Fold\n     5\t    delegate!(Plan);\n(0 text matches of `Plan` in comments, strings, and the like)\n"
+        );
+    }
+
+    #[test]
+    fn when_an_import_names_the_name_then_the_line_is_printed_under_the_file_s_path() {
+        let scratch = Scratch::new();
+        scratch.write("fold.rs", "use crate::plan::Plan;\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "Plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            "fold.rs\n     1\tuse crate::plan::Plan;\n(0 text matches of `Plan` in comments, strings, and the like)\n"
+        );
+    }
+
+    #[test]
+    fn when_exactly_the_bound_of_lines_holds_uses_then_the_page_says_nothing_more_stands() {
+        let scratch = Scratch::new();
+        scratch.write("run.rs", &calls(USES_LINES_MAX));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(use_line_count(&stdout), USES_LINES_MAX);
+        assert_eq!(stdout.lines().last(), Some(NO_TEXT_MATCH));
+    }
+
+    #[test]
+    fn when_the_page_breaks_then_its_next_command_resumes_on_the_next_line_exactly() {
+        let scratch = Scratch::new();
+        let line_count = USES_LINES_MAX.checked_add(1).unwrap();
+        scratch.write("run.rs", &calls(line_count));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(use_line_count(&stdout), USES_LINES_MAX);
+        let last = stdout.lines().last().unwrap();
+        let arguments: Vec<&str> = last
+            .strip_prefix(NEXT_PAGE_PREFIX)
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        assert_eq!(arguments, ["uses", "plan", ".", "--after", "run.rs:101"]);
+
+        let (code, stdout, stderr) = run(&scratch, &arguments);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("run.rs:1-103 fn run\n   102\t    plan();\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_resumed_into_a_file_walked_before_one_sorting_ahead_of_it_then_the_later_file_is_printed()
+     {
+        let scratch = Scratch::new();
+        scratch.write("a/x.rs", "use plan;\n");
+        scratch.write("a-b.rs", "use plan;\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "--after", "a/x.rs:1"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("a-b.rs\n     1\tuse plan;\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_a_line_runs_past_the_byte_bound_then_it_is_printed_cut_and_marked() {
+        let scratch = Scratch::new();
+        let line = format!("    plan(\"{}\");", "x".repeat(USE_LINE_BYTES_MAX));
+        scratch.write("run.rs", &format!("fn run() {{\n{line}\n}}\n"));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        let kept = line.get(..USE_LINE_BYTES_MAX).unwrap();
+        assert_eq!(
+            stdout,
+            format!("run.rs:1-3 fn run\n     2\t{kept} [cut at 200 bytes]\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_no_use_stands_then_it_exits_1_naming_the_paths_and_the_text_matches() {
+        let scratch = Scratch::new();
+        scratch.write("src/run.rs", "// plan the run\nfn run() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "src"]);
+
+        assert_eq!((code, stdout.as_str()), (1, ""));
+        assert_eq!(
+            stderr,
+            "excerpt: no use of `plan` under src; 1 text match of `plan` in comments, strings, and the like\n"
+        );
+    }
+
+    #[test]
+    fn when_no_use_stands_past_the_resume_point_then_it_exits_1_naming_it() {
+        let scratch = Scratch::new();
+        scratch.write("run.rs", &calls(1));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "--after", "run.rs:2"]);
+
+        assert_eq!((code, stdout.as_str()), (1, ""));
+        assert_eq!(
+            stderr,
+            "excerpt: no use of `plan` under . past run.rs:2; 0 text matches of `plan` in comments, strings, and the like\n"
+        );
+    }
+
+    #[test]
+    fn when_the_resume_file_is_not_walked_then_it_exits_1_naming_it() {
+        let scratch = Scratch::new();
+        scratch.write("run.rs", &calls(1));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "--after", "gone.rs:2"]);
+
+        assert_eq!((code, stdout.as_str()), (1, ""));
+        assert_eq!(
+            stderr,
+            "excerpt: --after names gone.rs, which the walk of . does not reach; pass a path as uses printed it\n"
+        );
+    }
+
+    #[test]
+    fn when_a_qualified_name_is_asked_for_then_uses_through_other_paths_are_counted() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "run.rs",
+            "fn run() {\n    Plan::new();\n    other.new();\n}\n",
+        );
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "Plan::new"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            "run.rs:1-4 fn run\n     2\t    Plan::new();\n(1 use of `new` not tied to `Plan::new`, and 0 text matches of `new` in comments, strings, and the like)\n"
+        );
+    }
+
+    #[test]
+    fn when_a_file_holds_a_syntax_error_then_its_uses_are_printed_beside_a_note_of_it() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "run.rs",
+            "fn run() {\n    plan();\n}\n\nfn broken( {\n}\n\nfn after() {\n    plan();\n}\n",
+        );
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!(
+                "run.rs:1-3 fn run\n     2\t    plan();\nrun.rs:8-10 fn after\n     9\t    plan();\n  (a syntax error at line 5; uses past it may be misread)\n{NO_TEXT_MATCH}\n"
+            )
         );
     }
 }

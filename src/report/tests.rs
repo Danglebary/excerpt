@@ -535,7 +535,7 @@ mod given_a_usage_fault {
     fn when_the_command_is_unknown_then_every_command_is_named() {
         assert_eq!(
             usage_fault(&UsageFault::UnknownCommand("find".to_owned())),
-            "excerpt: `find` is not a command; the commands are outline, show, guard, and brief\nRun `excerpt --help` for the grammar.\n"
+            "excerpt: `find` is not a command; the commands are outline, show, uses, guard, and brief\nRun `excerpt --help` for the grammar.\n"
         );
     }
 
@@ -568,6 +568,38 @@ mod given_a_usage_fault {
         assert_eq!(
             usage_fault(&UsageFault::PlaceLine("src/lib.rs:0".to_owned())),
             "excerpt: `src/lib.rs:0` names no line of a file; lines are numbered from 1\nRun `excerpt --help` for the grammar.\n"
+        );
+    }
+
+    #[test]
+    fn when_uses_is_given_no_name_then_the_message_asks_for_one() {
+        assert_eq!(
+            usage_fault(&UsageFault::MissingUsesName),
+            "excerpt: uses needs the name whose uses to find\nRun `excerpt --help` for the grammar.\n"
+        );
+    }
+
+    #[test]
+    fn when_after_is_given_no_value_then_the_message_names_its_shape() {
+        assert_eq!(
+            usage_fault(&UsageFault::AfterValueMissing),
+            "excerpt: --after needs the place a page ended at, written PATH:LINE\nRun `excerpt --help` for the grammar.\n"
+        );
+    }
+
+    #[test]
+    fn when_after_is_given_a_malformed_value_then_the_message_names_it_and_its_shape() {
+        assert_eq!(
+            usage_fault(&UsageFault::AfterValueMalformed("src/a.rs:0".to_owned())),
+            "excerpt: `src/a.rs:0` is not a place written PATH:LINE, its line numbered from 1\nRun `excerpt --help` for the grammar.\n"
+        );
+    }
+
+    #[test]
+    fn when_after_is_given_twice_then_the_message_says_it_takes_one() {
+        assert_eq!(
+            usage_fault(&UsageFault::AfterRepeated),
+            "excerpt: uses takes one --after\nRun `excerpt --help` for the grammar.\n"
         );
     }
 }
@@ -622,6 +654,352 @@ mod given_the_subagent_brief {
         assert!(
             characters <= ADDITIONAL_CONTEXT_CHARACTERS_MAX,
             "{characters}"
+        );
+    }
+}
+
+mod given_a_uses_page {
+    use super::*;
+    use crate::uses::{Enclosing, Extent, UseLine, Uses};
+
+    const COUNTS_NONE: &str = "(0 text matches of `plan` in comments, strings, and the like)";
+
+    fn use_line(number: usize, enclosing: &Enclosing) -> UseLine {
+        UseLine {
+            number,
+            text: format!("plan({number});"),
+            extent: Extent::Whole,
+            enclosing: enclosing.clone(),
+        }
+    }
+
+    fn in_item(header: &str) -> Enclosing {
+        Enclosing::Item(header.to_owned())
+    }
+
+    fn searched(lines: Vec<UseLine>, text_match_lines: Vec<usize>) -> Uses {
+        Uses {
+            lines,
+            other_use_lines: Vec::new(),
+            text_match_lines,
+            first_error_line: None,
+        }
+    }
+
+    fn file_lines(first: usize, last: usize) -> Vec<UseLine> {
+        (first..=last)
+            .map(|number| use_line(number, &Enclosing::File))
+            .collect()
+    }
+
+    fn request<'request>(
+        paths: &'request [String],
+        after: Option<&'request Place>,
+    ) -> UsesRequest<'request> {
+        UsesRequest {
+            name: "plan",
+            shape: NameShape::Bare,
+            paths,
+            after,
+        }
+    }
+
+    fn paged(request: UsesRequest<'_>, files: &[(&str, Uses)]) -> UsesEnd {
+        let mut page = UsesPage::new(request);
+        for (path, uses) in files {
+            if page.push(path, uses).is_break() {
+                break;
+            }
+        }
+        page.finish()
+    }
+
+    fn printed(end: UsesEnd) -> String {
+        match end {
+            UsesEnd::Printed(text) => text,
+            UsesEnd::NoUse(message) => panic!("no use printed: {message}"),
+        }
+    }
+
+    fn numbered(number: usize) -> String {
+        format!("{number:>6}\tplan({number});")
+    }
+
+    fn src() -> Vec<String> {
+        vec!["src".to_owned()]
+    }
+
+    #[test]
+    fn when_the_innermost_item_changes_then_each_stretch_is_headed_by_its_item_or_its_path() {
+        let impl_header = "src/a.rs:3-12 impl Plan";
+        let method_header = "src/a.rs:5-8 fn Plan::new";
+        let uses = searched(
+            vec![
+                use_line(1, &Enclosing::File),
+                use_line(3, &in_item(impl_header)),
+                use_line(6, &in_item(method_header)),
+                use_line(7, &in_item(method_header)),
+                use_line(10, &in_item(impl_header)),
+            ],
+            Vec::new(),
+        );
+        let paths = src();
+        let expected = [
+            "src/a.rs".to_owned(),
+            numbered(1),
+            impl_header.to_owned(),
+            numbered(3),
+            method_header.to_owned(),
+            numbered(6),
+            numbered(7),
+            impl_header.to_owned(),
+            numbered(10),
+            COUNTS_NONE.to_owned(),
+        ];
+        assert_eq!(
+            printed(paged(request(&paths, None), &[("src/a.rs", uses)])),
+            joined(&expected)
+        );
+    }
+
+    #[test]
+    fn when_a_file_holds_a_syntax_error_then_its_note_follows_its_uses() {
+        let mut first = searched(file_lines(1, 1), Vec::new());
+        first.first_error_line = Some(4);
+        let second = searched(file_lines(2, 2), Vec::new());
+        let paths = src();
+        let expected = [
+            "src/a.rs".to_owned(),
+            numbered(1),
+            "  (a syntax error at line 4; uses past it may be misread)".to_owned(),
+            "src/b.rs".to_owned(),
+            numbered(2),
+            COUNTS_NONE.to_owned(),
+        ];
+        assert_eq!(
+            printed(paged(
+                request(&paths, None),
+                &[("src/a.rs", first), ("src/b.rs", second)]
+            )),
+            joined(&expected)
+        );
+    }
+
+    #[test]
+    fn when_a_line_was_cut_then_it_is_marked_with_the_bound() {
+        let mut line = use_line(1, &Enclosing::File);
+        line.extent = Extent::Cut;
+        let paths = src();
+        let expected = [
+            "src/a.rs".to_owned(),
+            format!("{} [cut at 200 bytes]", numbered(1)),
+            COUNTS_NONE.to_owned(),
+        ];
+        assert_eq!(
+            printed(paged(
+                request(&paths, None),
+                &[("src/a.rs", searched(vec![line], Vec::new()))]
+            )),
+            joined(&expected)
+        );
+    }
+
+    #[test]
+    fn when_one_line_past_the_bound_arrives_then_the_page_breaks_naming_the_next_command() {
+        let paths = vec!["src".to_owned(), "my tests".to_owned()];
+        let mut page = UsesPage::new(request(&paths, None));
+        let first = searched(file_lines(1, 60), Vec::new());
+        let second = searched(file_lines(1, 41), Vec::new());
+
+        assert!(page.push("src/a.rs", &first).is_continue());
+        assert!(page.push("src/b.rs", &second).is_break());
+        let text = printed(page.finish());
+
+        let lines: Vec<&str> = text.lines().collect();
+        let use_lines = lines.iter().filter(|line| line.contains('\t')).count();
+        assert_eq!(use_lines, USES_LINES_MAX);
+        assert_eq!(
+            lines.last().copied(),
+            Some(
+                "more uses stand; the next page is: excerpt uses plan src 'my tests' --after src/b.rs:40"
+            )
+        );
+    }
+
+    #[test]
+    fn when_exactly_the_bound_of_lines_arrives_then_nothing_more_is_said_to_stand() {
+        let paths = src();
+        let mut page = UsesPage::new(request(&paths, None));
+        let uses = searched(file_lines(1, USES_LINES_MAX), Vec::new());
+
+        assert!(page.push("src/a.rs", &uses).is_continue());
+        let text = printed(page.finish());
+
+        assert_eq!(text.lines().last(), Some(COUNTS_NONE));
+        assert!(!text.contains("more uses stand"), "{text}");
+    }
+
+    #[test]
+    fn when_a_line_under_two_items_would_cross_the_bound_then_both_entries_go_to_the_next_page() {
+        let paths = src();
+        let mut lines = file_lines(1, 99);
+        lines.push(use_line(100, &in_item("src/a.rs:100-100 struct A")));
+        lines.push(use_line(100, &in_item("src/a.rs:100-100 struct B")));
+        let uses = searched(lines, Vec::new());
+        let mut page = UsesPage::new(request(&paths, None));
+
+        assert!(page.push("src/a.rs", &uses).is_break());
+        let text = printed(page.finish());
+
+        assert!(!text.contains(&numbered(100)), "{text}");
+        assert_eq!(
+            text.lines().last(),
+            Some("more uses stand; the next page is: excerpt uses plan src --after src/a.rs:99")
+        );
+    }
+
+    #[test]
+    fn when_one_line_holds_more_entries_than_the_bound_then_the_first_page_prints_the_bound_and_resumes_past_it()
+     {
+        let paths = src();
+        let lines: Vec<UseLine> = (0..=USES_LINES_MAX)
+            .map(|index| use_line(1, &in_item(&format!("src/a.rs:1-1 struct S{index}"))))
+            .collect();
+        let mut page = UsesPage::new(request(&paths, None));
+
+        assert!(
+            page.push("src/a.rs", &searched(lines, Vec::new()))
+                .is_break()
+        );
+        let text = printed(page.finish());
+
+        let use_lines = text.lines().filter(|line| line.contains('\t')).count();
+        assert_eq!(use_lines, USES_LINES_MAX);
+        assert_eq!(
+            text.lines().last(),
+            Some("more uses stand; the next page is: excerpt uses plan src --after src/a.rs:1")
+        );
+    }
+
+    #[test]
+    fn when_the_page_runs_to_the_walk_s_end_then_every_match_of_every_file_is_counted() {
+        let paths = src();
+        let first = searched(file_lines(2, 2), vec![1, 5]);
+        let unused = searched(Vec::new(), vec![3]);
+        let text = printed(paged(
+            request(&paths, None),
+            &[("src/a.rs", first), ("src/b.rs", unused)],
+        ));
+        assert_eq!(
+            text.lines().last(),
+            Some("(3 text matches of `plan` in comments, strings, and the like)")
+        );
+    }
+
+    #[test]
+    fn when_the_page_breaks_then_only_matches_up_to_its_last_printed_line_are_counted() {
+        let paths = src();
+        let first = searched(file_lines(1, USES_LINES_MAX), vec![50, 150]);
+        let unused = searched(Vec::new(), vec![3]);
+        let last = searched(file_lines(1, 1), vec![1]);
+        let text = printed(paged(
+            request(&paths, None),
+            &[
+                ("src/a.rs", first),
+                ("src/b.rs", unused),
+                ("src/c.rs", last),
+            ],
+        ));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines.get(lines.len().checked_sub(2).unwrap()).copied(),
+            Some("(1 text match of `plan` in comments, strings, and the like)")
+        );
+    }
+
+    #[test]
+    fn when_resumed_then_lines_and_matches_at_or_before_the_resume_line_are_left_out() {
+        let paths = src();
+        let after = Place {
+            path: "src/a.rs".to_owned(),
+            line: 3,
+        };
+        let uses = searched(file_lines(2, 4), vec![1, 3, 5]);
+        let expected = [
+            "src/a.rs".to_owned(),
+            numbered(4),
+            "(1 text match of `plan` in comments, strings, and the like)".to_owned(),
+        ];
+        assert_eq!(
+            printed(paged(request(&paths, Some(&after)), &[("src/a.rs", uses)])),
+            joined(&expected)
+        );
+    }
+
+    #[test]
+    fn when_a_qualified_name_is_paged_then_its_other_uses_are_counted_beside_its_text_matches() {
+        let paths = src();
+        let mut uses = searched(file_lines(1, 1), vec![2]);
+        uses.other_use_lines = vec![3, 4];
+        let request = UsesRequest {
+            name: "Plan::new",
+            shape: NameShape::Qualified { last: "new" },
+            paths: &paths,
+            after: None,
+        };
+        let text = printed(paged(request, &[("src/a.rs", uses)]));
+        assert_eq!(
+            text.lines().last(),
+            Some(
+                "(2 uses of `new` not tied to `Plan::new`, and 1 text match of `new` in comments, strings, and the like)"
+            )
+        );
+    }
+
+    #[test]
+    fn when_no_use_is_found_then_the_refusal_names_the_name_the_paths_and_the_counts() {
+        let paths = vec!["src".to_owned(), "tests".to_owned()];
+        assert_eq!(
+            paged(
+                request(&paths, None),
+                &[("src/a.rs", searched(Vec::new(), vec![1, 2]))]
+            ),
+            UsesEnd::NoUse(
+                "excerpt: no use of `plan` under src tests; 2 text matches of `plan` in comments, strings, and the like\n"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn when_no_use_stands_past_the_resume_point_then_the_refusal_names_it() {
+        let paths = src();
+        let after = Place {
+            path: "src/a.rs".to_owned(),
+            line: 9,
+        };
+        assert_eq!(
+            paged(
+                request(&paths, Some(&after)),
+                &[("src/a.rs", searched(file_lines(1, 9), Vec::new()))]
+            ),
+            UsesEnd::NoUse(
+                "excerpt: no use of `plan` under src past src/a.rs:9; 0 text matches of `plan` in comments, strings, and the like\n"
+                    .to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn when_the_resume_path_is_not_walked_then_the_refusal_names_it() {
+        let paths = src();
+        let after = Place {
+            path: "src/gone.rs".to_owned(),
+            line: 9,
+        };
+        assert_eq!(
+            unwalked_after(&paths, &after),
+            "excerpt: --after names src/gone.rs, which the walk of src does not reach; pass a path as uses printed it\n"
         );
     }
 }

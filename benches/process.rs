@@ -1,11 +1,3 @@
-//! What one call to the built binary costs from spawn to exit, which is the cost an agent
-//! pays per call. Each case spawns the binary cargo builds for this bench against a
-//! generated tree of Rust files and waits for it to exit; `--version` reads nothing and
-//! stands as the floor every call pays to start a process. A show of a name one file
-//! holds is screened down to that file before any parse, and a show of a name every file
-//! holds parses them all, so the two bound what a show costs. Each case checks its exit
-//! code before it is timed.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -30,7 +22,7 @@ struct Call {
     exit_code: u8,
 }
 
-const CALLS: [Call; 4] = [
+const CALLS: [Call; 7] = [
     Call {
         name: "version",
         arguments: &["--version"],
@@ -50,6 +42,21 @@ const CALLS: [Call; 4] = [
         name: "show-every-file",
         arguments: &["show", "--all", "item_3", "tree"],
         exit_code: exit_code::REFUSED,
+    },
+    Call {
+        name: "uses-none-in-every-file",
+        arguments: &["uses", "item_3", "tree"],
+        exit_code: exit_code::REFUSED,
+    },
+    Call {
+        name: "uses-first-page",
+        arguments: &["uses", "value", "tree"],
+        exit_code: exit_code::SUCCESS,
+    },
+    Call {
+        name: "uses-one-file",
+        arguments: &["uses", "Module7", "tree"],
+        exit_code: exit_code::SUCCESS,
     },
 ];
 

@@ -258,3 +258,99 @@ mod given_brief {
         );
     }
 }
+
+mod given_uses {
+    use super::*;
+
+    fn uses(name: &str, after: Option<(&str, usize)>, paths: &[&str]) -> Command {
+        Command::Uses {
+            name: name.to_owned(),
+            after: after.map(|(path, line)| Place {
+                path: path.to_owned(),
+                line,
+            }),
+            paths: owned(paths),
+        }
+    }
+
+    #[test]
+    fn when_parsed_holding_a_name_and_paths_then_its_uses_are_found_under_them() {
+        assert_eq!(
+            parsed(&["uses", "Fold::new", "src", "tests"]),
+            Ok(uses("Fold::new", None, &["src", "tests"]))
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_no_path_then_the_working_directory_is_searched() {
+        assert_eq!(parsed(&["uses", "plan"]), Ok(uses("plan", None, &["."])));
+    }
+
+    #[test]
+    fn when_parsed_holding_after_anywhere_then_the_call_resumes_after_its_place() {
+        let expected = Ok(uses("plan", Some(("src/a.rs", 12)), &["src"]));
+        assert_eq!(
+            parsed(&["uses", "--after", "src/a.rs:12", "plan", "src"]),
+            expected
+        );
+        assert_eq!(
+            parsed(&["uses", "plan", "src", "--after", "src/a.rs:12"]),
+            expected
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_colons_in_the_after_path_then_the_last_one_splits_off_the_line() {
+        assert_eq!(
+            parsed(&["uses", "plan", "--after", "a:b.rs:3"]),
+            Ok(uses("plan", Some(("a:b.rs", 3)), &["."]))
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_no_name_then_it_is_refused() {
+        assert_eq!(parsed(&["uses"]), Err(UsageFault::MissingUsesName));
+    }
+
+    #[test]
+    fn when_parsed_holding_after_with_no_value_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["uses", "plan", "--after"]),
+            Err(UsageFault::AfterValueMissing)
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_a_malformed_after_value_then_it_is_refused_naming_it() {
+        for value in [
+            "src/a.rs",
+            "src/a.rs:",
+            ":12",
+            "src/a.rs:0",
+            "src/a.rs:x1",
+            "src/a.rs:99999999999999999999999",
+        ] {
+            assert_eq!(
+                parsed(&["uses", "plan", "--after", value]),
+                Err(UsageFault::AfterValueMalformed(value.to_owned())),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_parsed_holding_after_twice_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["uses", "plan", "--after", "a.rs:1", "--after", "a.rs:2"]),
+            Err(UsageFault::AfterRepeated)
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_an_unknown_flag_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["uses", "--all", "plan"]),
+            Err(UsageFault::UnknownFlag("--all".to_owned()))
+        );
+    }
+}
