@@ -200,7 +200,13 @@ fn name_word(word: &str) -> NameWord<'_> {
         }
     } else {
         match tail.split_once(RANGE_SEPARATOR) {
-            Some((first, last)) if is_digits(first) && is_digits(last) => (head, first),
+            Some((first, last)) if is_digits(first) => {
+                if is_digits(last) {
+                    (head, first)
+                } else {
+                    return NameWord::Name;
+                }
+            }
             Some(_) | None => return NameWord::Name,
         }
     };
@@ -215,7 +221,10 @@ fn name_word(word: &str) -> NameWord<'_> {
 }
 
 fn is_digits(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+    if text.is_empty() {
+        return false;
+    }
+    text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn is_flag(word: &str) -> bool {

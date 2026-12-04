@@ -1445,7 +1445,10 @@ pub fn line_count(bytes: &[u8]) -> usize {
 }
 
 fn is_digits(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|character| character.is_ascii_digit())
+    if text.is_empty() {
+        return false;
+    }
+    text.chars().all(|character| character.is_ascii_digit())
 }
 
 /// The value a word stands for where the command spells it out: quotes removed and
