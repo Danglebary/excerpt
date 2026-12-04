@@ -357,6 +357,7 @@ enum NameNode<'tree> {
 struct Grammar {
     classify: for<'tree> fn(Node<'tree>, &str) -> Vec<Found<'tree>>,
     leading: &'static [&'static str],
+    attached: &'static [&'static str],
     identifiers: &'static [&'static str],
 }
 
@@ -375,7 +376,7 @@ struct Pending<'tree> {
 fn collect(root: Node<'_>, text: &str, grammar: &Grammar) -> Vec<Item> {
     let mut items = Vec::new();
     let mut pending: Vec<Pending<'_>> = Vec::new();
-    push_children(&mut pending, root, &[], grammar.leading);
+    push_children(&mut pending, root, &[], grammar);
     while let Some(Pending { node, start, scope }) = pending.pop() {
         for found in (grammar.classify)(node, text) {
             let lines = Lines::new(start.line, last_line(node));
@@ -401,7 +402,7 @@ fn collect(root: Node<'_>, text: &str, grammar: &Grammar) -> Vec<Item> {
                 let mut inner = scope.clone();
                 inner.push(qualifier);
                 if inner.len() < NESTING_DEPTH_MAX {
-                    push_children(&mut pending, body, &inner, grammar.leading);
+                    push_children(&mut pending, body, &inner, grammar);
                 }
             }
         }
@@ -416,6 +417,7 @@ fn name_range(name_node: NameNode<'_>, identifiers: &[&str]) -> NameRange {
     if !identifiers.contains(&node.kind()) {
         return NameRange::NoSingleIdentifier;
     }
+    assert!(!node.is_missing(), "a name node is text its file holds");
     assert!(
         node.child_count() == 0,
         "an identifier is a leaf of the tree"
@@ -425,15 +427,28 @@ fn name_range(name_node: NameNode<'_>, identifiers: &[&str]) -> NameRange {
 
 #[derive(Clone, Copy)]
 struct LeadingRun {
-    first: Start,
+    first: RunStart,
     last: usize,
+}
+
+#[derive(Clone, Copy)]
+enum RunStart {
+    Line(Start),
+    TrailingCode(usize),
+}
+
+#[derive(Clone, Copy)]
+enum Lead {
+    Leads,
+    Attached,
+    Apart,
 }
 
 fn push_children<'tree>(
     pending: &mut Vec<Pending<'tree>>,
     node: Node<'tree>,
     scope: &[String],
-    leading: &[&str],
+    grammar: &Grammar,
 ) {
     let mut cursor = node.walk();
     let first_pushed = pending.len();
@@ -447,13 +462,16 @@ fn push_children<'tree>(
                 byte: child.start_byte(),
             };
             let start = start_below(run, child_start);
-            run = if leads(child, previous_last_line, leading) {
-                Some(LeadingRun {
-                    first: start,
+            run = match lead(child, previous_last_line, grammar) {
+                Lead::Leads => Some(LeadingRun {
+                    first: RunStart::Line(start),
                     last: child_last_line,
-                })
-            } else {
-                None
+                }),
+                Lead::Attached => Some(LeadingRun {
+                    first: attached_start(run, child_start),
+                    last: child_last_line,
+                }),
+                Lead::Apart => None,
             };
             pending.push(Pending {
                 node: child,
@@ -474,39 +492,73 @@ fn start_below(run: Option<LeadingRun>, starts_on: Start) -> Start {
         return starts_on;
     };
     assert!(
-        run.first.line <= run.last,
-        "a run ends at or after its first line"
-    );
-    assert!(
         run.last <= starts_on.line,
         "siblings come in document order"
     );
-    assert!(
-        run.first.byte < starts_on.byte,
-        "a run starts before the node below it"
-    );
-    let Some(after) = run.last.checked_add(1) else {
-        unreachable!("a line number is below usize::MAX");
-    };
-    if after >= starts_on.line {
-        run.first
+    if adjoins(run, starts_on.line) {
+        match run.first {
+            RunStart::Line(first) => {
+                assert!(
+                    first.line <= run.last,
+                    "a run ends at or after its first line"
+                );
+                assert!(
+                    first.byte < starts_on.byte,
+                    "a run starts before the node below it"
+                );
+                first
+            }
+            RunStart::TrailingCode(byte) => {
+                assert!(
+                    byte < starts_on.byte,
+                    "a run starts before the node below it"
+                );
+                Start {
+                    line: starts_on.line,
+                    byte,
+                }
+            }
+        }
     } else {
         starts_on
     }
 }
 
-/// Whether a node belongs to the declaration below it: it is of a leading kind, it does
-/// not document its enclosing module (`//!`), and it does not start on the line where the
-/// sibling before it, named or not, ends.
-fn leads(node: Node<'_>, previous_last_line: Option<usize>, leading: &[&str]) -> bool {
-    if !leading.contains(&node.kind()) {
-        return false;
+fn attached_start(run: Option<LeadingRun>, starts_on: Start) -> RunStart {
+    let Some(run) = run else {
+        return RunStart::TrailingCode(starts_on.byte);
+    };
+    if adjoins(run, starts_on.line) {
+        run.first
+    } else {
+        RunStart::TrailingCode(starts_on.byte)
+    }
+}
+
+fn adjoins(run: LeadingRun, line: usize) -> bool {
+    let Some(after) = run.last.checked_add(1) else {
+        unreachable!("a line number is below usize::MAX");
+    };
+    after >= line
+}
+
+fn lead(node: Node<'_>, previous_last_line: Option<usize>, grammar: &Grammar) -> Lead {
+    if !grammar.leading.contains(&node.kind()) {
+        return Lead::Apart;
     }
     if is_inner_doc_comment(node) {
-        return false;
+        return Lead::Apart;
     }
     let trails_code = previous_last_line == Some(start_line(node));
-    !trails_code
+    if trails_code {
+        if grammar.attached.contains(&node.kind()) {
+            Lead::Attached
+        } else {
+            Lead::Apart
+        }
+    } else {
+        Lead::Leads
+    }
 }
 
 fn is_inner_doc_comment(node: Node<'_>) -> bool {
@@ -550,6 +602,15 @@ fn node_text<'text>(node: Node<'_>, text: &'text str) -> &'text str {
 fn field_text(node: Node<'_>, field: &str, text: &str) -> Option<String> {
     let child = node.child_by_field_name(field)?;
     Some(node_text(child, text).to_owned())
+}
+
+fn name_child(node: Node<'_>) -> Option<Node<'_>> {
+    let child = node.child_by_field_name("name")?;
+    if child.is_missing() {
+        None
+    } else {
+        Some(child)
+    }
 }
 
 /// The line of the first syntax error, searching only the subtrees that hold one.

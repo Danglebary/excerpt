@@ -67,6 +67,47 @@ pub fn add(a: u8, b: u8) -> u8 {
     }
 
     #[test]
+    fn when_spanned_then_an_attribute_after_an_item_on_its_line_starts_the_next_item_s_bytes() {
+        let text = "struct A; #[derive(Foo)] struct B;\n";
+        assert_eq!(
+            spans(Language::Rust, text),
+            ["0..9 A 7..8", "10..34 B 32..33"]
+        );
+    }
+
+    #[test]
+    fn when_spanned_then_an_attribute_after_an_item_above_the_next_starts_its_bytes() {
+        let text = "struct A; #[derive(Foo)]\nstruct B;\n";
+        assert_eq!(
+            spans(Language::Rust, text),
+            ["0..9 A 7..8", "10..34 B 32..33"]
+        );
+    }
+
+    #[test]
+    fn when_outlined_then_an_attribute_after_an_item_leaves_the_next_item_s_lines() {
+        let text = "struct A; #[derive(Foo)]\nstruct B;\n";
+        assert_eq!(rust(text), ["1-1 struct A", "2-2 struct B"]);
+    }
+
+    #[test]
+    fn when_outlined_then_attributes_side_by_side_above_an_item_start_its_lines() {
+        let text = "#[a] #[b]\nfn f() {}\n";
+        assert_eq!(rust(text), ["1-2 fn f"]);
+    }
+
+    #[test]
+    fn when_outlined_then_an_impl_of_a_missing_type_is_not_an_item() {
+        let texts = [
+            "impl X for & {\n    fn a() {}\n}\nfn ok() {}\n",
+            "impl & {\n    fn a() {}\n}\nfn ok() {}\n",
+        ];
+        for text in texts {
+            assert_eq!(rust(text), ["4-4 fn ok"], "{text}");
+        }
+    }
+
+    #[test]
     fn when_spanned_then_an_impl_has_no_name_range_and_its_method_has_one() {
         let text = "\
 impl Cursor {
@@ -348,6 +389,31 @@ class C {
                 "53..59 C.1 absent",
             ]
         );
+    }
+
+    #[test]
+    fn when_spanned_then_a_decorator_after_a_member_on_its_line_starts_the_next_member_s_bytes() {
+        let text = "class A {\n  a() {} @Foo() b() {}\n}\n";
+        assert_eq!(
+            spans(Language::TypeScript, text),
+            ["0..34 A 6..7", "12..18 A.a 12..13", "19..32 A.b 26..27"]
+        );
+    }
+
+    #[test]
+    fn when_outlined_then_a_member_missing_its_name_is_not_an_item() {
+        let texts = [
+            "class A {\n  () {}\n  ok() {}\n}\n",
+            "class A {\n  = () => {};\n  ok = () => {};\n}\n",
+            "abstract class A {\n  abstract (): void;\n  abstract ok(): void;\n}\n",
+        ];
+        for text in texts {
+            assert_eq!(
+                typescript(text),
+                ["1-4 class A", "3-3 method A.ok"],
+                "{text}"
+            );
+        }
     }
 
     #[test]

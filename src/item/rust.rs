@@ -1,10 +1,11 @@
 use tree_sitter::Node;
 
-use super::{Found, Grammar, Kind, NameNode, node_text};
+use super::{Found, Grammar, Kind, NameNode, name_child, node_text};
 
 pub(super) const GRAMMAR: Grammar = Grammar {
     classify,
     leading: &["line_comment", "block_comment", "attribute_item"],
+    attached: &["attribute_item"],
     identifiers: &["identifier", "type_identifier"],
 };
 
@@ -29,7 +30,7 @@ fn classify<'tree>(node: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
         "mod_item" => Kind::Mod,
         _ => return Vec::new(),
     };
-    let Some(name_node) = node.child_by_field_name("name") else {
+    let Some(name_node) = name_child(node) else {
         return Vec::new();
     };
     let name = node_text(name_node, text).to_owned();
@@ -74,7 +75,12 @@ pub fn bare_type_name(node: Node<'_>, text: &str) -> Option<String> {
                 current.child_by_field_name("type")
             }
             "scoped_type_identifier" => current.child_by_field_name("name"),
-            _ => return Some(node_text(current, text).to_owned()),
+            _ => {
+                if current.is_missing() {
+                    return None;
+                }
+                return Some(node_text(current, text).to_owned());
+            }
         };
         current = inner?;
     }
