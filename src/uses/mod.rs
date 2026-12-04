@@ -103,14 +103,16 @@ impl Name {
         &self.segments
     }
 
-    fn last(&self) -> &str {
+    #[must_use]
+    pub fn last(&self) -> &str {
         let Some(last) = self.segments.last() else {
             unreachable!("a parsed name holds a segment");
         };
         last
     }
 
-    const fn is_qualified(&self) -> bool {
+    #[must_use]
+    pub const fn is_qualified(&self) -> bool {
         self.segments.len() > 1
     }
 }

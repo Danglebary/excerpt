@@ -2,8 +2,8 @@
 const DEFAULT_PATH: &str = ".";
 const PLACE_SEPARATOR: char = ':';
 const RANGE_SEPARATOR: char = '-';
+const AFTER_FLAG: &str = "--after";
 
-/// What one invocation does.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Outline {
@@ -15,6 +15,11 @@ pub enum Command {
         paths: Vec<String>,
     },
     ShowPlace(Place),
+    Uses {
+        name: String,
+        after: Option<Place>,
+        paths: Vec<String>,
+    },
     Help,
     Version,
     Guard,
@@ -27,7 +32,6 @@ pub struct Place {
     pub line: usize,
 }
 
-/// Every way the arguments break the grammar.
 #[derive(Debug, PartialEq, Eq)]
 pub enum UsageFault {
     MissingCommand,
@@ -37,12 +41,14 @@ pub enum UsageFault {
     PlaceAndPath(String),
     PlaceAndAll,
     PlaceLine(String),
+    MissingUsesName,
+    AfterValueMissing,
+    AfterValueMalformed(String),
+    AfterRepeated,
     GuardArgument(String),
     BriefArgument(String),
 }
 
-/// Parses the arguments after the program name.
-///
 /// # Errors
 ///
 /// Returns the first argument the grammar refuses.
@@ -54,6 +60,7 @@ pub fn parse_arguments(arguments: &[String]) -> Result<Command, UsageFault> {
         ["--version" | "-V"] => Ok(Command::Version),
         ["outline", rest @ ..] => parse_outline(rest),
         ["show", rest @ ..] => parse_show(rest),
+        ["uses", rest @ ..] => parse_uses(rest),
         ["guard"] => Ok(Command::Guard),
         ["guard", first, ..] => Err(UsageFault::GuardArgument((*first).to_owned())),
         ["brief"] => Ok(Command::Brief),
@@ -117,6 +124,63 @@ fn parse_show(words: &[&str]) -> Result<Command, UsageFault> {
         }
         NameWord::NoLine => Err(UsageFault::PlaceLine(name)),
     }
+}
+
+fn parse_uses(words: &[&str]) -> Result<Command, UsageFault> {
+    let mut after = None;
+    let mut name = None;
+    let mut paths = Vec::new();
+    let mut rest = words.iter();
+    while let Some(word) = rest.next() {
+        if *word == AFTER_FLAG {
+            if after.is_some() {
+                return Err(UsageFault::AfterRepeated);
+            }
+            let Some(value) = rest.next() else {
+                return Err(UsageFault::AfterValueMissing);
+            };
+            let Some(place) = after_place(value) else {
+                return Err(UsageFault::AfterValueMalformed((*value).to_owned()));
+            };
+            after = Some(place);
+            continue;
+        }
+        if is_flag(word) {
+            return Err(UsageFault::UnknownFlag((*word).to_owned()));
+        }
+        if name.is_none() {
+            name = Some((*word).to_owned());
+        } else {
+            paths.push((*word).to_owned());
+        }
+    }
+    let Some(name) = name else {
+        return Err(UsageFault::MissingUsesName);
+    };
+    Ok(Command::Uses {
+        name,
+        after,
+        paths: or_working_directory(paths),
+    })
+}
+
+fn after_place(value: &str) -> Option<Place> {
+    let (path, line_digits) = value.rsplit_once(PLACE_SEPARATOR)?;
+    if path.is_empty() {
+        return None;
+    }
+    if !is_digits(line_digits) {
+        return None;
+    }
+    let line = line_digits.parse::<usize>().ok()?;
+    if line == 0 {
+        return None;
+    }
+    assert!(line >= 1, "a resume line is numbered from 1");
+    Some(Place {
+        path: path.to_owned(),
+        line,
+    })
 }
 
 enum NameWord<'word> {

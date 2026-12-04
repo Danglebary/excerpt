@@ -1,16 +1,18 @@
 use std::ops::ControlFlow;
 
 use crate::cli::{Place, UsageFault};
-use crate::guard::{Denial, HookInputFault, Reader, SUBAGENT_READ_LINES_MAX};
+use crate::guard::{Denial, HookInputFault, Reader, SUBAGENT_READ_LINES_MAX, shell_word};
 use crate::item::{Item, Outline};
 use crate::language::{EXTENSIONS, Language};
 use crate::query::QueryFault;
 use crate::select::{ITEM_LINES_MAX, KEPT_MATCHES_MAX, PRINTED_MATCHES_MAX};
+use crate::uses::{Enclosing, Extent, USE_LINE_BYTES_MAX, UseLine, Uses};
 
 /// The most items one outline lists before counting the rest.
 pub const OUTLINE_ITEMS_MAX: usize = 500;
 /// The most matches a refusal lists before counting the rest.
 pub const LISTED_MATCHES_MAX: usize = 20;
+pub const USES_LINES_MAX: usize = 100;
 const _: () = assert!(
     LISTED_MATCHES_MAX <= KEPT_MATCHES_MAX,
     "a refusal lists no more matches than are kept"
@@ -234,6 +236,291 @@ pub fn abridge(outline: Outline, items_max: usize) -> Abridgment {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameShape<'name> {
+    Bare,
+    Qualified { last: &'name str },
+}
+
+pub struct UsesRequest<'request> {
+    pub name: &'request str,
+    pub shape: NameShape<'request>,
+    pub paths: &'request [String],
+    pub after: Option<&'request Place>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum UsesEnd {
+    Printed(String),
+    NoUse(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Tally {
+    other_uses: usize,
+    text_matches: usize,
+}
+
+pub struct UsesPage<'request> {
+    request: UsesRequest<'request>,
+    lines: Vec<String>,
+    printed: usize,
+    header: Option<String>,
+    last_printed: Option<Place>,
+    committed: Tally,
+    pending: Tally,
+    broken: bool,
+}
+
+impl<'request> UsesPage<'request> {
+    #[must_use]
+    pub const fn new(request: UsesRequest<'request>) -> Self {
+        Self {
+            request,
+            lines: Vec::new(),
+            printed: 0,
+            header: None,
+            last_printed: None,
+            committed: Tally {
+                other_uses: 0,
+                text_matches: 0,
+            },
+            pending: Tally {
+                other_uses: 0,
+                text_matches: 0,
+            },
+            broken: false,
+        }
+    }
+
+    /// # Panics
+    ///
+    /// When a file is pushed after the page broke, or a file's use lines or counted
+    /// matches are out of line order.
+    pub fn push(&mut self, path: &str, uses: &Uses) -> ControlFlow<()> {
+        assert!(!self.broken, "no file is pushed once the page breaks");
+        let skipped_through = self.skipped_through(path);
+        let first_shown = uses
+            .lines
+            .partition_point(|line| line.number <= skipped_through);
+        let Some(shown) = uses.lines.get(first_shown..) else {
+            unreachable!("a partition point lies within its slice");
+        };
+        let mut other_uses = Remaining::after(&uses.other_use_lines, skipped_through);
+        let mut text_matches = Remaining::after(&uses.text_match_lines, skipped_through);
+        let mut printed_here = false;
+        for entries in shown.chunk_by(|left, right| left.number == right.number) {
+            let Some(room) = USES_LINES_MAX.checked_sub(self.printed) else {
+                unreachable!("a page prints no more lines than its bound");
+            };
+            let fits = entries.len() <= room;
+            if !fits {
+                if self.printed > 0 {
+                    self.broken = true;
+                    break;
+                }
+            }
+            let kept_count = entries.len().min(room);
+            let Some(kept) = entries.get(..kept_count) else {
+                unreachable!("no more entries are kept than a line holds");
+            };
+            self.print_line(path, kept);
+            let Some(last) = kept.last() else {
+                unreachable!("a page with room keeps an entry of each line");
+            };
+            let other_uses_through = other_uses.through(last.number);
+            let text_matches_through = text_matches.through(last.number);
+            self.commit_pending();
+            self.committed.other_uses = add(self.committed.other_uses, other_uses_through);
+            self.committed.text_matches = add(self.committed.text_matches, text_matches_through);
+            printed_here = true;
+            if !fits {
+                self.broken = true;
+                break;
+            }
+        }
+        if printed_here {
+            if let Some(line) = uses.first_error_line {
+                self.lines.push(format!(
+                    "{OUTLINE_INDENT}(a syntax error at line {line}; uses past it may be misread)"
+                ));
+            }
+        }
+        if self.broken {
+            return ControlFlow::Break(());
+        }
+        let other_uses_rest = other_uses.rest();
+        let text_matches_rest = text_matches.rest();
+        self.pending.other_uses = add(self.pending.other_uses, other_uses_rest);
+        self.pending.text_matches = add(self.pending.text_matches, text_matches_rest);
+        ControlFlow::Continue(())
+    }
+
+    /// # Panics
+    ///
+    /// When a page that printed nothing broke, or one that broke printed no line.
+    #[must_use]
+    pub fn finish(mut self) -> UsesEnd {
+        if !self.broken {
+            self.commit_pending();
+        }
+        let counted = counted(&self.request, self.committed);
+        if self.printed == 0 {
+            assert!(!self.broken, "a page breaks only past a printed line");
+            return UsesEnd::NoUse(no_use(&self.request, &counted));
+        }
+        let mut lines = self.lines;
+        lines.push(format!("({counted})"));
+        if self.broken {
+            let Some(last) = &self.last_printed else {
+                unreachable!("a page that printed a line holds its last");
+            };
+            lines.push(next_page(&self.request, last));
+        }
+        UsesEnd::Printed(joined(&lines))
+    }
+
+    fn skipped_through(&self, path: &str) -> usize {
+        let Some(after) = self.request.after else {
+            return 0;
+        };
+        if after.path == path { after.line } else { 0 }
+    }
+
+    fn print_line(&mut self, path: &str, entries: &[UseLine]) {
+        assert!(!entries.is_empty(), "a printed line holds an entry");
+        for entry in entries {
+            if let Some(last) = &self.last_printed {
+                if last.path == path {
+                    assert!(
+                        last.line <= entry.number,
+                        "a file's use lines are printed in line order, a line's entries together"
+                    );
+                }
+            }
+            let header = match &entry.enclosing {
+                Enclosing::Item(header) => header.clone(),
+                Enclosing::File => path.to_owned(),
+            };
+            if self.header.as_ref() != Some(&header) {
+                self.lines.push(header.clone());
+                self.header = Some(header);
+            }
+            let number = entry.number;
+            let text = &entry.text;
+            let line = match entry.extent {
+                Extent::Whole => format!("{number:>LINE_NUMBER_WIDTH$}\t{text}"),
+                Extent::Cut => format!(
+                    "{number:>LINE_NUMBER_WIDTH$}\t{text} [cut at {USE_LINE_BYTES_MAX} bytes]"
+                ),
+            };
+            self.lines.push(line);
+            self.printed = add(self.printed, 1);
+            self.last_printed = Some(Place {
+                path: path.to_owned(),
+                line: number,
+            });
+        }
+        assert!(
+            self.printed <= USES_LINES_MAX,
+            "a page prints no more lines than its bound"
+        );
+    }
+
+    fn commit_pending(&mut self) {
+        self.committed.other_uses = add(self.committed.other_uses, self.pending.other_uses);
+        self.committed.text_matches = add(self.committed.text_matches, self.pending.text_matches);
+        self.pending = Tally::default();
+    }
+}
+
+struct Remaining<'lines> {
+    lines: &'lines [usize],
+    next: usize,
+}
+
+impl<'lines> Remaining<'lines> {
+    fn after(lines: &'lines [usize], skipped_through: usize) -> Self {
+        assert!(
+            lines.is_sorted(),
+            "a file's counted matches are in line order"
+        );
+        let next = lines.partition_point(|line| *line <= skipped_through);
+        Self { lines, next }
+    }
+
+    fn through(&mut self, number: usize) -> usize {
+        let end = self.lines.partition_point(|line| *line <= number);
+        let Some(count) = end.checked_sub(self.next) else {
+            unreachable!("a page counts forward through a file's lines");
+        };
+        self.next = end;
+        count
+    }
+
+    fn rest(&self) -> usize {
+        let Some(count) = self.lines.len().checked_sub(self.next) else {
+            unreachable!("the next uncounted match lies within the file's matches");
+        };
+        count
+    }
+}
+
+fn counted(request: &UsesRequest<'_>, tally: Tally) -> String {
+    let Tally {
+        other_uses,
+        text_matches,
+    } = tally;
+    match request.shape {
+        NameShape::Bare => {
+            let noun = noun_for(text_matches, "match", "matches");
+            let name = request.name;
+            format!("{text_matches} text {noun} of `{name}` in comments, strings, and the like")
+        }
+        NameShape::Qualified { last } => {
+            let use_noun = noun_for(other_uses, "use", "uses");
+            let match_noun = noun_for(text_matches, "match", "matches");
+            let name = request.name;
+            format!(
+                "{other_uses} {use_noun} of `{last}` not tied to `{name}`, and {text_matches} text {match_noun} of `{last}` in comments, strings, and the like"
+            )
+        }
+    }
+}
+
+fn no_use(request: &UsesRequest<'_>, counted: &str) -> String {
+    let name = request.name;
+    let paths = request.paths.join(" ");
+    match request.after {
+        Some(Place { path, line }) => {
+            format!("excerpt: no use of `{name}` under {paths} past {path}:{line}; {counted}\n")
+        }
+        None => format!("excerpt: no use of `{name}` under {paths}; {counted}\n"),
+    }
+}
+
+fn next_page(request: &UsesRequest<'_>, last: &Place) -> String {
+    let mut words = vec![shell_word(request.name)];
+    for path in request.paths {
+        words.push(shell_word(path));
+    }
+    let Place { path, line } = last;
+    let after = shell_word(&format!("{path}:{line}"));
+    format!(
+        "more uses stand; the next page is: excerpt uses {} --after {after}",
+        words.join(" ")
+    )
+}
+
+#[must_use]
+pub fn unwalked_after(paths: &[String], after: &Place) -> String {
+    let Place { path, .. } = after;
+    format!(
+        "excerpt: --after names {path}, which the walk of {} does not reach; pass a path as uses printed it\n",
+        paths.join(" ")
+    )
+}
+
 /// One item's line in an outline: `  104-180 fn plan`, indented by its nesting.
 fn outline_line(item: &Item, language: Language) -> String {
     let lines = item.lines();
@@ -426,9 +713,13 @@ pub fn skipped(path: &str, entry: &Entry<'_>) -> String {
 #[must_use]
 pub fn usage_fault(fault: &UsageFault) -> String {
     let problem = match fault {
-        UsageFault::MissingCommand => "name a command: outline, show, guard, or brief".to_owned(),
+        UsageFault::MissingCommand => {
+            "name a command: outline, show, uses, guard, or brief".to_owned()
+        }
         UsageFault::UnknownCommand(word) => {
-            format!("`{word}` is not a command; the commands are outline, show, guard, and brief")
+            format!(
+                "`{word}` is not a command; the commands are outline, show, uses, guard, and brief"
+            )
         }
         UsageFault::UnknownFlag(flag) => format!("`{flag}` is not a flag excerpt takes"),
         UsageFault::MissingName => "show needs the name of the item to print".to_owned(),
@@ -443,6 +734,14 @@ pub fn usage_fault(fault: &UsageFault) -> String {
         UsageFault::PlaceLine(word) => {
             format!("`{word}` names no line of a file; lines are numbered from 1")
         }
+        UsageFault::MissingUsesName => "uses needs the name whose uses to find".to_owned(),
+        UsageFault::AfterValueMissing => {
+            "--after needs the place a page ended at, written PATH:LINE".to_owned()
+        }
+        UsageFault::AfterValueMalformed(word) => {
+            format!("`{word}` is not a place written PATH:LINE, its line numbered from 1")
+        }
+        UsageFault::AfterRepeated => "uses takes one --after".to_owned(),
         UsageFault::GuardArgument(word) => {
             format!("guard takes no arguments, and `{word}` is one")
         }
