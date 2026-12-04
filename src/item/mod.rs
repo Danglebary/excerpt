@@ -427,14 +427,6 @@ struct LeadingRun {
     last: usize,
 }
 
-/// Pushes a node's named children last first, so the stack pops them in document order,
-/// each with its first line once the comments and attributes directly above it are added.
-///
-/// The run above each child is carried forward through one pass over every child, named or
-/// not, because tree-sitter finds a node's sibling by first searching down from the root
-/// for its parent:
-/// <https://github.com/tree-sitter/tree-sitter/blob/v0.27.1/lib/src/node.c> — checked
-/// 2026-10-10
 fn push_children<'tree>(
     pending: &mut Vec<Pending<'tree>>,
     node: Node<'tree>,
