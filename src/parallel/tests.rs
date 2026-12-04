@@ -221,7 +221,7 @@ mod given_items {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "the attempt refuses item 50")]
     fn when_an_attempt_panics_on_an_item_then_the_consumption_panics() {
         let items: Vec<usize> = (0..100).collect();
         let work = Work {
@@ -236,7 +236,7 @@ mod given_items {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "the consumer refuses result 50")]
     fn when_the_consumer_panics_on_a_result_then_the_consumption_panics() {
         let items: Vec<usize> = (0..100).collect();
         let work = Work {
@@ -332,7 +332,7 @@ mod given_items_the_attempt_defers {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "the deferred work refuses every item")]
     fn when_deferred_work_panics_on_an_item_then_the_consumption_panics() {
         let items: Vec<usize> = (0..100).collect();
         let work = Work {

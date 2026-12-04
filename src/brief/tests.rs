@@ -51,7 +51,7 @@ mod given_a_context_claude_code_cannot_add_whole {
     use super::*;
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "past what Claude Code adds whole")]
     fn when_rendered_past_the_bound_then_it_crashes() {
         let context = "x".repeat(ADDITIONAL_CONTEXT_CHARACTERS_MAX + 1);
 
@@ -59,7 +59,7 @@ mod given_a_context_claude_code_cannot_add_whole {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "a SubagentStart hook adds some context")]
     fn when_rendered_empty_then_it_crashes() {
         let _ = hook_output("");
     }

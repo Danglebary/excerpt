@@ -114,7 +114,7 @@ mod given_sorted_values {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "the values are sorted")]
     fn when_they_are_out_of_order_then_taking_a_percentile_crashes() {
         let _ = nearest_rank(&[20, 10], 50);
     }
