@@ -78,6 +78,8 @@ A page holds up to 100 lines. Past that, its last line is the command that print
 excerpt uses new src --after src/plan/mod.rs:402
 ```
 
+A line held by more items than that prints 100 of them and counts the rest.
+
 ## Names
 
 A name is what an outline prints after the line numbers, and any trailing part of it:

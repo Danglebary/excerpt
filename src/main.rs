@@ -14,11 +14,11 @@ use excerpt::language::Language;
 use excerpt::parallel::{self, ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use excerpt::query::{self, Answer};
 use excerpt::report::{
-    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, SideBySide, UsesEnd, UsesPage,
-    UsesRequest,
+    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Resumed, SideBySide, UsesEnd,
+    UsesPage, UsesRequest,
 };
 use excerpt::select::{self, AtLine, Found, LineQuery, Match, Selection};
-use excerpt::uses::{self, FileUses, Name, Search};
+use excerpt::uses::{self, FileUses, Search};
 use excerpt::visited::{Root, Visit, Visited};
 
 /// The largest file read; a larger one is named as skipped.
@@ -499,14 +499,22 @@ fn run_uses(call: &UsesCall<'_>) -> u8 {
         Ok(collected) => collected,
         Err((code, message)) => return emit("", &message, code),
     };
-    let walked = match resumed(&collected.sources, after) {
+    let walked = match report::resumed(&collected.sources, after, |source| &source.path) {
         Resumed::From(walked) => walked,
         Resumed::Unwalked(place) => {
-            let message = report::unwalked_after(paths, place);
-            return emit("", &message, exit_code::REFUSED);
+            let unwalked = report::unwalked_after(paths, place);
+            let failed = !collected.failures.is_empty();
+            let mut message = collected.failures;
+            message.push_str(&unwalked);
+            let code = if failed {
+                exit_code::IO
+            } else {
+                exit_code::REFUSED
+            };
+            return emit("", &message, code);
         }
     };
-    let shape = name_shape(&parsed);
+    let shape = NameShape::of(&parsed);
     let mut page = UsesPage::new(UsesRequest {
         name,
         shape,
@@ -549,39 +557,6 @@ fn run_uses(call: &UsesCall<'_>) -> u8 {
     };
     let code = if failed { exit_code::IO } else { found_code };
     emit(&printed, &notes, code)
-}
-
-enum Resumed<'walk> {
-    From(&'walk [Source]),
-    Unwalked(&'walk Place),
-}
-
-fn resumed<'walk>(sources: &'walk [Source], after: Option<&'walk Place>) -> Resumed<'walk> {
-    let Some(place) = after else {
-        return Resumed::From(sources);
-    };
-    let found = sources.iter().position(|source| source.path == place.path);
-    let Some(first) = found else {
-        return Resumed::Unwalked(place);
-    };
-    let Some(walked) = sources.get(first..) else {
-        unreachable!("the resume file is one of the sources");
-    };
-    let resumed_path = walked.first().map(|source| source.path.as_str());
-    assert_eq!(
-        resumed_path,
-        Some(place.path.as_str()),
-        "the walk resumes at the file --after names"
-    );
-    Resumed::From(walked)
-}
-
-fn name_shape(name: &Name) -> NameShape<'_> {
-    if name.is_qualified() {
-        NameShape::Qualified { last: name.last() }
-    } else {
-        NameShape::Bare
-    }
 }
 
 fn run_show_place(place: &Place) -> u8 {

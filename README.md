@@ -48,7 +48,7 @@ src/plan/mod.rs:400-412 fn given_text::when_read_then_the_cursor_starts_at_line_
 (3 uses of `new` not tied to `Cursor::new`, and 1 text match of `new` in comments, strings, and the like)
 ```
 
-A use is the name as code, matched against the syntax tree, so a comment or a string holding it is counted after the lines and not printed. A page holds up to 100 lines and ends with the `excerpt uses … --after PATH:LINE` command that prints the next one. `uses` takes a name without its kind.
+A use is the name as code, matched against the syntax tree, so a comment or a string holding it is counted after the lines and not printed. A page holds up to 100 lines and ends with the `excerpt uses … --after PATH:LINE` command that prints the next one; a line held by more items than that prints 100 of them and counts the rest. `uses` takes a name without its kind.
 
 A name is what an outline prints after the line numbers, or any trailing part of it, optionally led by its kind for `show`:
 
@@ -89,7 +89,7 @@ The second hook runs `excerpt brief` as each subagent starts. It adds the `outli
 | Code | Meaning |
 | --- | --- |
 | 0 | printed |
-| 1 | refused: no item answers the name, several do, one is too long to print, no item holds the line, no line uses the name, or a named file is in a language excerpt does not read |
+| 1 | refused: no item answers, several do, one is too long to print, no item holds the line, no line uses the name or none past the --after line, the walk does not reach the --after file, or a named file is in a language excerpt does not read |
 | 2 | the arguments are malformed |
 | 3 | reading a path failed; what was printed may be incomplete |
 

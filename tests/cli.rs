@@ -1,10 +1,11 @@
 use std::fmt::Write as _;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 
 use excerpt::parallel::{ATTEMPT_INPUT_BYTES_MAX, WORKERS_MAX};
 use excerpt::report::{LISTED_MATCHES_MAX, OUTLINE_ITEMS_MAX, USES_LINES_MAX};
 use excerpt::uses::USE_LINE_BYTES_MAX;
-use support::{Scratch, bash_call, lines, read_call, run, run_with_input};
+use support::{Scratch, bash_call, lines, read_call, run, run_in_shell, run_with_input};
 
 #[cfg(test)]
 mod support {
@@ -48,6 +49,25 @@ mod support {
     pub fn run(scratch: &Scratch, arguments: &[&str]) -> (i32, String, String) {
         let output: Output = Command::new(env!("CARGO_BIN_EXE_excerpt"))
             .args(arguments)
+            .current_dir(&scratch.root)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    pub fn run_in_shell(scratch: &Scratch, command_line: &str) -> (i32, String, String) {
+        let binary = PathBuf::from(env!("CARGO_BIN_EXE_excerpt"));
+        let directory = binary.parent().unwrap();
+        let inherited = std::env::var("PATH").unwrap();
+        let search_path = format!("{}:{inherited}", directory.display());
+        let output: Output = Command::new("sh")
+            .arg("-c")
+            .arg(command_line)
+            .env("PATH", search_path)
             .current_dir(&scratch.root)
             .output()
             .unwrap();
@@ -953,7 +973,7 @@ mod given_uses {
     use super::*;
 
     const NO_TEXT_MATCH: &str = "(0 text matches of `plan` in comments, strings, and the like)";
-    const NEXT_PAGE_PREFIX: &str = "more uses stand; the next page is: excerpt ";
+    const NEXT_PAGE_PREFIX: &str = "more uses stand; the next page is: ";
 
     fn calls(count: usize) -> String {
         let mut text = String::from("fn run() {\n");
@@ -1038,18 +1058,46 @@ mod given_uses {
         assert_eq!((code, stderr.as_str()), (0, ""));
         assert_eq!(use_line_count(&stdout), USES_LINES_MAX);
         let last = stdout.lines().last().unwrap();
-        let arguments: Vec<&str> = last
-            .strip_prefix(NEXT_PAGE_PREFIX)
-            .unwrap()
-            .split_whitespace()
-            .collect();
-        assert_eq!(arguments, ["uses", "plan", ".", "--after", "run.rs:101"]);
+        let next_command = last.strip_prefix(NEXT_PAGE_PREFIX).unwrap();
+        assert_eq!(next_command, "excerpt uses plan . --after run.rs:101");
 
-        let (code, stdout, stderr) = run(&scratch, &arguments);
+        let (code, stdout, stderr) = run_in_shell(&scratch, next_command);
         assert_eq!((code, stderr.as_str()), (0, ""));
         assert_eq!(
             stdout,
             format!("run.rs:1-103 fn run\n   102\t    plan();\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_one_line_is_held_by_more_items_than_the_bound_then_the_rest_are_counted_and_the_next_page_resumes_past_it()
+     {
+        let scratch = Scratch::new();
+        let item_count = USES_LINES_MAX.checked_add(5).unwrap();
+        let mut crowded = String::new();
+        for index in 0..item_count {
+            write!(crowded, "fn f{index}() {{ plan(); }} ").unwrap();
+        }
+        scratch.write("run.rs", &format!("{crowded}\nfn last() {{ plan(); }}\n"));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(use_line_count(&stdout), USES_LINES_MAX);
+        let lines: Vec<&str> = stdout.lines().collect();
+        let mark_index = lines.len().checked_sub(3).unwrap();
+        assert_eq!(
+            lines.get(mark_index).copied(),
+            Some("  (5 more items holding uses on line 1, left out at the page's bound of 100)")
+        );
+        let last = lines.last().unwrap();
+        let next_command = last.strip_prefix(NEXT_PAGE_PREFIX).unwrap();
+        assert_eq!(next_command, "excerpt uses plan . --after run.rs:1");
+
+        let (code, stdout, stderr) = run_in_shell(&scratch, next_command);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("run.rs:2-2 fn last\n     2\tfn last() {{ plan(); }}\n{NO_TEXT_MATCH}\n")
         );
     }
 
@@ -1125,6 +1173,23 @@ mod given_uses {
             stderr,
             "excerpt: --after names gone.rs, which the walk of . does not reach; pass a path as uses printed it\n"
         );
+    }
+
+    #[test]
+    fn when_resumed_into_a_directory_it_cannot_read_then_it_exits_3_naming_the_read_failure() {
+        let scratch = Scratch::new();
+        scratch.write("run.rs", &calls(1));
+        scratch.write("locked/x.rs", &calls(1));
+        let locked = scratch.root.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let result = run(&scratch, &["uses", "plan", ".", "--after", "locked/x.rs:1"]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let (code, stdout, stderr) = result;
+
+        assert_eq!((code, stdout.as_str()), (3, ""));
+        assert!(stderr.starts_with("excerpt: could not read "), "{stderr}");
+        assert!(stderr.contains("locked"), "{stderr}");
     }
 
     #[test]

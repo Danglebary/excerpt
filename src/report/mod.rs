@@ -6,7 +6,7 @@ use crate::item::{Item, Outline};
 use crate::language::{EXTENSIONS, Language};
 use crate::query::QueryFault;
 use crate::select::{ITEM_LINES_MAX, KEPT_MATCHES_MAX, PRINTED_MATCHES_MAX};
-use crate::uses::{Enclosing, Extent, USE_LINE_BYTES_MAX, UseLine, Uses};
+use crate::uses::{Enclosing, Extent, Name, USE_LINE_BYTES_MAX, UseLine, Uses};
 
 /// The most items one outline lists before counting the rest.
 pub const OUTLINE_ITEMS_MAX: usize = 500;
@@ -50,8 +50,9 @@ Usage:
       against the syntax tree; the uses of a qualified name's last segment that are not
       tied to it, and NAME's text in comments and strings, are counted after the lines.
       A page holds up to 100 lines and ends with the command that prints the next one,
-      which resumes --after the last line printed. NAME takes no kind. Refused when no
-      line uses NAME. PATH defaults to the working directory.
+      which resumes --after the last line printed; a line held by more items than that
+      prints 100 of them and counts the rest. NAME takes no kind. Refused when no line
+      uses NAME. PATH defaults to the working directory.
   excerpt guard
       The Claude Code hook the plugin runs before each Bash and Read call. Reads the
       hook's input on stdin and blocks printing lines of a file excerpt reads through a
@@ -74,8 +75,8 @@ and hidden files are skipped, and a file two paths share is read once.
 Exit status:
   0  printed
   1  refused: no item answers, several do, one is too long to print, no item holds the
-     line, no line uses the name, or a named file is in a language excerpt does not
-     read
+     line, no line uses the name or none past the --after line, the walk does not reach
+     the --after file, or a named file is in a language excerpt does not read
   2  the arguments are malformed
   3  reading a path failed; what was printed may be incomplete
 guard speaks Claude Code's hook codes instead: 0 lets the command run, 2 blocks it,
@@ -258,6 +259,58 @@ pub enum NameShape<'name> {
     Qualified { last: &'name str },
 }
 
+impl<'name> NameShape<'name> {
+    /// # Panics
+    ///
+    /// When a qualified name's last segment is empty, which parsing the name rules out.
+    #[must_use]
+    pub fn of(name: &'name Name) -> Self {
+        if name.is_qualified() {
+            let last = name.last();
+            assert!(!last.is_empty(), "a qualified name ends in a segment");
+            Self::Qualified { last }
+        } else {
+            Self::Bare
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resumed<'walk, Source> {
+    From(&'walk [Source]),
+    Unwalked(&'walk Place),
+}
+
+/// # Panics
+///
+/// When the source found by its path does not lead the sources the walk resumes from.
+#[must_use]
+pub fn resumed<'walk, Source>(
+    sources: &'walk [Source],
+    after: Option<&'walk Place>,
+    path_of: impl Fn(&Source) -> &str,
+) -> Resumed<'walk, Source> {
+    let Some(place) = after else {
+        return Resumed::From(sources);
+    };
+    let found = sources
+        .iter()
+        .position(|source| path_of(source) == place.path);
+    let Some(first) = found else {
+        return Resumed::Unwalked(place);
+    };
+    let Some(walked) = sources.get(first..) else {
+        unreachable!("the resume file is one of the sources");
+    };
+    let resumed_path = walked.first().map(&path_of);
+    assert_eq!(
+        resumed_path,
+        Some(place.path.as_str()),
+        "the walk resumes at the file --after names"
+    );
+    Resumed::From(walked)
+}
+
 pub struct UsesRequest<'request> {
     pub name: &'request str,
     pub shape: NameShape<'request>,
@@ -344,16 +397,22 @@ impl<'request> UsesPage<'request> {
             let Some(last) = kept.last() else {
                 unreachable!("a page with room keeps an entry of each line");
             };
+            if !fits {
+                assert_eq!(
+                    self.printed, USES_LINES_MAX,
+                    "a line held by more items than the bound fills its page"
+                );
+                let Some(left_out) = entries.len().checked_sub(kept_count) else {
+                    unreachable!("no more entries are kept than a line holds");
+                };
+                self.lines.push(left_out_items(left_out, last.number));
+            }
             let other_uses_through = other_uses.through(last.number);
             let text_matches_through = text_matches.through(last.number);
             self.commit_pending();
             self.committed.other_uses = add(self.committed.other_uses, other_uses_through);
             self.committed.text_matches = add(self.committed.text_matches, text_matches_through);
             printed_here = true;
-            if !fits {
-                self.broken = true;
-                break;
-            }
         }
         if printed_here {
             if let Some(line) = uses.first_error_line {
@@ -482,6 +541,15 @@ impl<'lines> Remaining<'lines> {
     }
 }
 
+fn left_out_items(count: usize, line: usize) -> String {
+    assert!(count >= 1, "a mark counts at least one item left out");
+    assert!(line >= 1, "a use line is numbered from 1");
+    let noun = noun_for(count, "item", "items");
+    format!(
+        "{OUTLINE_INDENT}({count} more {noun} holding uses on line {line}, left out at the page's bound of {USES_LINES_MAX})"
+    )
+}
+
 fn counted(request: &UsesRequest<'_>, tally: Tally) -> String {
     let Tally {
         other_uses,
@@ -516,24 +584,32 @@ fn no_use(request: &UsesRequest<'_>, counted: &str) -> String {
 }
 
 fn next_page(request: &UsesRequest<'_>, last: &Place) -> String {
+    assert!(
+        !request.paths.is_empty(),
+        "a uses call walks at least one path"
+    );
+    assert!(last.line >= 1, "a printed line is numbered from 1");
     let mut words = vec![shell_word(request.name)];
     for path in request.paths {
         words.push(shell_word(path));
     }
     let Place { path, line } = last;
     let after = shell_word(&format!("{path}:{line}"));
-    format!(
-        "more uses stand; the next page is: excerpt uses {} --after {after}",
-        words.join(" ")
-    )
+    let arguments = words.join(" ");
+    format!("more uses stand; the next page is: excerpt uses {arguments} --after {after}")
 }
 
+/// # Panics
+///
+/// When no path is walked or the resume line is 0, which parsing the call rules out.
 #[must_use]
 pub fn unwalked_after(paths: &[String], after: &Place) -> String {
+    assert!(!paths.is_empty(), "a uses call walks at least one path");
+    assert!(after.line >= 1, "a resume line is numbered from 1");
     let Place { path, .. } = after;
+    let walked = paths.join(" ");
     format!(
-        "excerpt: --after names {path}, which the walk of {} does not reach; pass a path as uses printed it\n",
-        paths.join(" ")
+        "excerpt: --after names {path}, which the walk of {walked} does not reach; pass a path as uses printed it\n"
     )
 }
 

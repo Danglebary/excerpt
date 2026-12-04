@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
@@ -15,11 +15,13 @@ const SAMPLE_COUNT: usize = 20;
 const WARM_UP_SECONDS: u64 = 1;
 const MEASUREMENT_SECONDS: u64 = 5;
 
-/// One call: the arguments after the binary and the code it exits with.
+/// One call: the arguments after the binary, the code it exits with, and the last line it
+/// prints where that line is part of the outcome.
 struct Call {
     name: &'static str,
     arguments: &'static [&'static str],
     exit_code: u8,
+    last_line: Option<&'static str>,
 }
 
 const CALLS: [Call; 7] = [
@@ -27,36 +29,45 @@ const CALLS: [Call; 7] = [
         name: "version",
         arguments: &["--version"],
         exit_code: exit_code::SUCCESS,
+        last_line: None,
     },
     Call {
         name: "outline-tree",
         arguments: &["outline", "tree"],
         exit_code: exit_code::SUCCESS,
+        last_line: None,
     },
     Call {
         name: "show-one-file",
         arguments: &["show", "Module7::item_3", "tree"],
         exit_code: exit_code::SUCCESS,
+        last_line: None,
     },
     Call {
         name: "show-every-file",
         arguments: &["show", "--all", "item_3", "tree"],
         exit_code: exit_code::REFUSED,
+        last_line: None,
     },
     Call {
         name: "uses-none-in-every-file",
         arguments: &["uses", "item_3", "tree"],
         exit_code: exit_code::REFUSED,
+        last_line: None,
     },
     Call {
         name: "uses-first-page",
         arguments: &["uses", "value", "tree"],
         exit_code: exit_code::SUCCESS,
+        last_line: Some(
+            "more uses stand; the next page is: excerpt uses value tree --after tree/module_1.rs:150",
+        ),
     },
     Call {
         name: "uses-one-file",
         arguments: &["uses", "Module7", "tree"],
         exit_code: exit_code::SUCCESS,
+        last_line: None,
     },
 ];
 
@@ -64,8 +75,16 @@ fn call_by_kind(criterion: &mut Criterion) {
     let root = generated_tree();
     let mut group = criterion.benchmark_group("call");
     for call in &CALLS {
-        let status = spawn(&root, call.arguments);
+        let (status, stdout) = outcome(&root, call.arguments);
         assert_eq!(status, call.exit_code, "{} exits as it declares", call.name);
+        if let Some(last_line) = call.last_line {
+            assert_eq!(
+                stdout.lines().last(),
+                Some(last_line),
+                "{} ends as it declares",
+                call.name
+            );
+        }
         group.bench_function(call.name, |bencher| {
             bencher.iter(|| spawn(&root, call.arguments));
         });
@@ -94,6 +113,20 @@ fn generated_tree() -> PathBuf {
     root
 }
 
+fn outcome(root: &Path, arguments: &[&str]) -> (u8, String) {
+    let output = Command::new(BINARY)
+        .args(arguments)
+        .current_dir(root)
+        .stderr(Stdio::null())
+        .output()
+        .unwrap_or_else(|error| unreachable!("the built binary starts: {error}"));
+    let code = code_of(output.status);
+    let Ok(stdout) = String::from_utf8(output.stdout) else {
+        unreachable!("the binary prints UTF-8");
+    };
+    (code, stdout)
+}
+
 fn spawn(root: &Path, arguments: &[&str]) -> u8 {
     let status = Command::new(BINARY)
         .args(arguments)
@@ -102,6 +135,10 @@ fn spawn(root: &Path, arguments: &[&str]) -> u8 {
         .stderr(Stdio::null())
         .status()
         .unwrap_or_else(|error| unreachable!("the built binary starts: {error}"));
+    code_of(status)
+}
+
+fn code_of(status: ExitStatus) -> u8 {
     let Some(code) = status.code() else {
         unreachable!("the binary exits rather than being signaled");
     };
