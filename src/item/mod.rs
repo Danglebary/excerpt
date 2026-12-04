@@ -4,6 +4,8 @@ use tree_sitter::{Node, Parser, Tree};
 mod rust;
 mod typescript;
 
+pub(crate) use rust::bare_type_name;
+
 /// How deep items nest before the ones inside are left out of an outline.
 pub const NESTING_DEPTH_MAX: usize = 16;
 

@@ -66,9 +66,7 @@ fn impl_found<'tree>(node: Node<'tree>, text: &str) -> Option<Found<'tree>> {
     })
 }
 
-/// The bare name of a type: `Cursor` for `Cursor<'t>`, `&'a Cursor`, or `text::Cursor`.
-/// A type of any other shape, a tuple or a slice, is named as written.
-fn bare_type_name(node: Node<'_>, text: &str) -> Option<String> {
+pub fn bare_type_name(node: Node<'_>, text: &str) -> Option<String> {
     let mut current = node;
     for _ in 0..TYPE_UNWRAPPINGS_MAX {
         let inner = match current.kind() {

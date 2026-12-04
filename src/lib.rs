@@ -8,4 +8,5 @@ pub mod parallel;
 pub mod query;
 pub mod report;
 pub mod select;
+pub mod uses;
 pub mod visited;
