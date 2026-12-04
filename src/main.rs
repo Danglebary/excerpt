@@ -1,12 +1,8 @@
-//! The imperative shell: walks the paths, reads the files, prints what the library
-//! rendered, and turns every outcome into an exit code. Every decision it acts on is made
-//! by the library.
-
 use std::fs;
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use excerpt::brief;
@@ -19,6 +15,7 @@ use excerpt::parallel::{self, ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use excerpt::query::{self, Answer};
 use excerpt::report::{self, Entry, File, Listing, OUTLINE_ITEMS_MAX};
 use excerpt::select::{self, Found, Match, Selection};
+use excerpt::visited::{Root, Visit, Visited};
 
 /// The largest file read; a larger one is named as skipped.
 const FILE_BYTES_MAX: u64 = 2_097_152;
@@ -96,6 +93,7 @@ struct Collected {
 }
 
 fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
+    let mut roots = Vec::new();
     for path in paths {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
@@ -109,11 +107,26 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
         if metadata.is_file() && Language::of_path(Path::new(path)).is_none() {
             return Err((exit_code::REFUSED, report::unsupported(path)));
         }
+        let canonical = match fs::canonicalize(path) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                return Err((
+                    exit_code::IO,
+                    report::read_failure(path, &error.to_string()),
+                ));
+            }
+        };
+        roots.push(Root {
+            canonical,
+            argument: PathBuf::from(path),
+        });
     }
+    assert_eq!(roots.len(), paths.len(), "every path has its root");
     let mut sources = Vec::new();
     let mut failures = String::new();
     let mut entries: usize = 0;
-    for path in paths {
+    let mut visited = Visited::new(FILES_MAX);
+    for (path, root) in paths.iter().zip(&roots) {
         for walked in walker(path) {
             entries = add(entries, 1);
             if entries > ENTRIES_MAX {
@@ -132,13 +145,21 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
             let Some(language) = Language::of_path(entry.path()) else {
                 continue;
             };
+            match visited.visit(root.key(entry.path())) {
+                Visit::First => {}
+                Visit::Repeat => continue,
+                Visit::Full => {
+                    return Err((exit_code::REFUSED, report::too_many_files(FILES_MAX)));
+                }
+            }
             sources.push(Source {
                 path: shown_path(entry.path()),
                 language,
             });
-            if sources.len() > FILES_MAX {
-                return Err((exit_code::REFUSED, report::too_many_files(FILES_MAX)));
-            }
+            assert!(
+                sources.len() <= FILES_MAX,
+                "each source is a distinct visited file"
+            );
         }
     }
     if sources.is_empty() {
