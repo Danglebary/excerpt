@@ -721,6 +721,41 @@ mod given_paths_it_cannot_read {
             "{stderr}"
         );
     }
+
+    #[test]
+    fn when_its_only_source_file_sits_in_a_directory_it_cannot_read_then_it_exits_3_naming_the_read_failure()
+     {
+        let scratch = Scratch::new();
+        scratch.write("docs/guide.md", "# Guide\n");
+        scratch.write("locked/x.rs", "fn plan() {}\n");
+        let locked = scratch.root.join("locked");
+        let commands: [&[&str]; 3] = [
+            &["outline", "."],
+            &["show", "plan", "."],
+            &["uses", "plan", "."],
+        ];
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut results = Vec::new();
+        for arguments in commands {
+            let result = run(&scratch, arguments);
+            results.push((arguments, result));
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        for (arguments, (code, stdout, stderr)) in results {
+            assert_eq!((code, stdout.as_str()), (3, ""), "{arguments:?}: {stderr}");
+            assert!(
+                stderr.starts_with("excerpt: could not read "),
+                "{arguments:?}: {stderr}"
+            );
+            assert!(stderr.contains("locked"), "{arguments:?}: {stderr}");
+            assert!(
+                stderr.contains("no .rs, .ts, .mts, .cts, or .tsx file under ."),
+                "{arguments:?}: {stderr}"
+            );
+        }
+    }
 }
 
 mod given_the_command_line {
