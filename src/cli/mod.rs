@@ -1,7 +1,7 @@
-//! The command line's grammar: the arguments in, the command to run or a usage fault out.
-
 /// The path read when a command names none: the working directory.
 const DEFAULT_PATH: &str = ".";
+const PLACE_SEPARATOR: char = ':';
+const RANGE_SEPARATOR: char = '-';
 
 /// What one invocation does.
 #[derive(Debug, PartialEq, Eq)]
@@ -14,10 +14,17 @@ pub enum Command {
         all: bool,
         paths: Vec<String>,
     },
+    ShowPlace(Place),
     Help,
     Version,
     Guard,
     Brief,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub path: String,
+    pub line: usize,
 }
 
 /// Every way the arguments break the grammar.
@@ -27,6 +34,9 @@ pub enum UsageFault {
     UnknownCommand(String),
     UnknownFlag(String),
     MissingName,
+    PlaceAndPath(String),
+    PlaceAndAll,
+    PlaceLine(String),
     GuardArgument(String),
     BriefArgument(String),
 }
@@ -65,8 +75,6 @@ fn parse_outline(words: &[&str]) -> Result<Command, UsageFault> {
     })
 }
 
-/// `--all` may stand anywhere, since agents append a flag as often as they lead with it;
-/// the first other word is the name and the rest are paths.
 fn parse_show(words: &[&str]) -> Result<Command, UsageFault> {
     let mut all = false;
     let mut name = None;
@@ -88,11 +96,62 @@ fn parse_show(words: &[&str]) -> Result<Command, UsageFault> {
     let Some(name) = name else {
         return Err(UsageFault::MissingName);
     };
-    Ok(Command::Show {
-        name,
-        all,
-        paths: or_working_directory(paths),
-    })
+    match name_word(&name) {
+        NameWord::Name => Ok(Command::Show {
+            name,
+            all,
+            paths: or_working_directory(paths),
+        }),
+        NameWord::Place { path, line } => {
+            if let Some(path) = paths.first() {
+                return Err(UsageFault::PlaceAndPath(path.clone()));
+            }
+            if all {
+                return Err(UsageFault::PlaceAndAll);
+            }
+            assert!(line >= 1, "a place's line is numbered from 1");
+            Ok(Command::ShowPlace(Place {
+                path: path.to_owned(),
+                line,
+            }))
+        }
+        NameWord::NoLine => Err(UsageFault::PlaceLine(name)),
+    }
+}
+
+enum NameWord<'word> {
+    Name,
+    Place { path: &'word str, line: usize },
+    NoLine,
+}
+
+fn name_word(word: &str) -> NameWord<'_> {
+    let Some((head, tail)) = word.rsplit_once(PLACE_SEPARATOR) else {
+        return NameWord::Name;
+    };
+    let (path, line_digits) = if is_digits(tail) {
+        match head.rsplit_once(PLACE_SEPARATOR) {
+            Some((path, line_digits)) if is_digits(line_digits) => (path, line_digits),
+            Some(_) | None => (head, tail),
+        }
+    } else {
+        match tail.split_once(RANGE_SEPARATOR) {
+            Some((first, last)) if is_digits(first) && is_digits(last) => (head, first),
+            Some(_) | None => return NameWord::Name,
+        }
+    };
+    if path.is_empty() {
+        return NameWord::Name;
+    }
+    assert!(is_digits(line_digits), "a place's line is digits");
+    match line_digits.parse::<usize>() {
+        Ok(0) | Err(_) => NameWord::NoLine,
+        Ok(line) => NameWord::Place { path, line },
+    }
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn is_flag(word: &str) -> bool {
