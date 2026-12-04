@@ -1,8 +1,3 @@
-//! The binary end to end, against real files in a scratch directory per case: what it
-//! prints to stdout and to stderr, and the exit code an agent's `&&` chain turns on. The
-//! pure rules are tested in the library; these cases cover the wiring: the walk, the
-//! reads, the bounds, and which stream each message lands on.
-
 use std::fmt::Write as _;
 use std::fs;
 
@@ -292,6 +287,42 @@ mod given_outline {
             )
         );
     }
+
+    #[test]
+    fn when_run_on_a_directory_and_one_beneath_it_then_each_file_is_outlined_once() {
+        let scratch = Scratch::new();
+        scratch.write("a.rs", "fn a() {}\n");
+        scratch.write("sub/b.rs", "fn b() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["outline", ".", "sub"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, "a.rs\n  1-1 fn a\nsub/b.rs\n  1-1 fn b\n");
+    }
+
+    #[test]
+    fn when_run_on_a_file_and_its_directory_then_the_file_is_outlined_once_as_first_named() {
+        let scratch = Scratch::new();
+        scratch.write("src/a.rs", "fn a() {}\n");
+        scratch.write("src/b.rs", "fn b() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["outline", "src/a.rs", "src"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, "src/a.rs\n  1-1 fn a\nsrc/b.rs\n  1-1 fn b\n");
+    }
+
+    #[test]
+    fn when_run_on_a_directory_and_a_symbolic_link_to_it_then_each_file_is_outlined_once() {
+        let scratch = Scratch::new();
+        scratch.write("src/a.rs", "fn a() {}\n");
+        std::os::unix::fs::symlink(scratch.root.join("src"), scratch.root.join("link")).unwrap();
+
+        let (code, stdout, stderr) = run(&scratch, &["outline", "src", "link"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, "src/a.rs\n  1-1 fn a\n");
+    }
 }
 
 mod given_show {
@@ -303,6 +334,20 @@ mod given_show {
         scratch.write("src/plan.rs", PLAN);
 
         let (code, stdout, stderr) = run(&scratch, &["show", "Plan::new", "src"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "src/plan.rs:5-7 fn Plan::new\n     5\t    pub fn new() -> Self {\n     6\t        Self\n     7\t    }\n"
+        );
+    }
+
+    #[test]
+    fn when_one_item_answers_under_a_directory_and_one_beneath_it_then_it_is_printed_once() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "Plan::new", ".", "src"]);
 
         assert_eq!(code, 0, "{stderr}");
         assert_eq!(
