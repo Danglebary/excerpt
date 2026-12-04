@@ -28,13 +28,13 @@ mod given_no_visited_paths {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "a set of visited paths holds at least one")]
     fn when_made_with_no_capacity_then_it_panics() {
         let _ = Visited::new(0);
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "a visited key is a canonical path")]
     fn when_a_relative_path_is_visited_then_it_panics() {
         let mut visited = visited(&[]);
 
@@ -125,13 +125,13 @@ mod given_a_walked_path {
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "a walk yields paths beneath its argument")]
     fn when_it_is_not_beneath_the_argument_then_it_panics() {
         let _ = root("/home/src", "src").key(Path::new("other/a.rs"));
     }
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "a canonical path is absolute")]
     fn when_the_canonical_path_is_relative_then_it_panics() {
         let _ = root("home/src", "src").key(Path::new("src/a.rs"));
     }

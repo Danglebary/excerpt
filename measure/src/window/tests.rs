@@ -54,7 +54,7 @@ mod given_a_window_ending_at_its_start {
     use super::*;
 
     #[test]
-    #[should_panic]
+    #[should_panic(expected = "a window ends after it begins")]
     fn when_an_instant_is_asked_then_it_crashes() {
         let empty = window("2026-10-18T00:00:00Z", Some("2026-10-18T00:00:00Z"));
         let _ = empty.holds(instant("2026-10-18T00:00:00Z"));
