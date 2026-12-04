@@ -30,6 +30,7 @@ tree-sitter-typescript = "0.23.2"
 tree-sitter-bash = "0.25.1"
 # The hook input `guard` reads is JSON on stdin.
 serde_json = "1.0.152"
+unicode-ident = "1.0.26"
 
 # On musl, the allocator for every allocation, tree-sitter's C ones included: the
 # `override` feature defines `malloc` and the functions beside it, which the linker

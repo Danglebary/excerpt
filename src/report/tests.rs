@@ -497,6 +497,29 @@ mod given_a_hook_input_it_cannot_use {
     }
 }
 
+mod given_a_query_fault {
+    use super::*;
+
+    #[test]
+    fn when_a_name_leads_with_a_kind_keyword_then_the_message_names_the_name_to_pass() {
+        assert_eq!(
+            query_fault(&QueryFault::LeadingKind {
+                keyword: "fn".to_owned(),
+                name: "Fold::new".to_owned(),
+            }),
+            "excerpt: `uses` takes a name without its kind, and `fn` is one; pass `Fold::new`\n"
+        );
+    }
+
+    #[test]
+    fn when_a_segment_is_not_one_identifier_then_the_message_names_the_shape_to_pass() {
+        assert_eq!(
+            query_fault(&QueryFault::NotOneIdentifier("Display for Fold".to_owned())),
+            "excerpt: `Display for Fold` is not one identifier; `uses` takes a name whose every segment is one, such as `Fold` or `Fold::new`\n"
+        );
+    }
+}
+
 mod given_a_usage_fault {
     use super::*;
 

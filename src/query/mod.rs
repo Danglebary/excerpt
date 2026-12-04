@@ -1,6 +1,3 @@
-//! The name a reader asks `show` for: an item's name, optionally qualified by the names it
-//! sits in and led by the keyword of its kind, exactly as an outline prints it.
-
 use crate::item::{self, Item, Kind, Outline};
 use crate::language::Language;
 
@@ -15,11 +12,12 @@ pub struct Query {
     segments: Vec<String>,
 }
 
-/// Every way a name's text fails to name anything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryFault {
     Empty,
     EmptySegment(String),
+    LeadingKind { keyword: String, name: String },
+    NotOneIdentifier(String),
 }
 
 /// What a file's text holds for a name.

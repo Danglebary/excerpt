@@ -460,6 +460,12 @@ pub fn query_fault(fault: &QueryFault) -> String {
         QueryFault::EmptySegment(name) => {
             format!("excerpt: `{name}` has a separator with no name on one side of it\n")
         }
+        QueryFault::LeadingKind { keyword, name } => format!(
+            "excerpt: `uses` takes a name without its kind, and `{keyword}` is one; pass `{name}`\n"
+        ),
+        QueryFault::NotOneIdentifier(segment) => format!(
+            "excerpt: `{segment}` is not one identifier; `uses` takes a name whose every segment is one, such as `Fold` or `Fold::new`\n"
+        ),
     }
 }
 
