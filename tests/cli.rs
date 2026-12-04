@@ -154,6 +154,7 @@ pub fn apply(plan: &Plan) {}
 
 /// The largest file the binary reads, 2 MiB.
 const FILE_BYTES_MAX: usize = 2_097_152;
+const FILES_MAX: usize = 20_000;
 
 mod given_outline {
     use super::*;
@@ -720,6 +721,82 @@ mod given_paths_it_cannot_read {
             stderr.contains("no .rs, .ts, .mts, .cts, or .tsx file under docs"),
             "{stderr}"
         );
+    }
+
+    #[test]
+    fn when_its_only_source_file_sits_in_a_directory_it_cannot_read_then_it_exits_3_naming_the_read_failure()
+     {
+        let scratch = Scratch::new();
+        scratch.write("docs/guide.md", "# Guide\n");
+        scratch.write("locked/x.rs", "fn plan() {}\n");
+        let locked = scratch.root.join("locked");
+        let commands: [&[&str]; 3] = [
+            &["outline", "."],
+            &["show", "plan", "."],
+            &["uses", "plan", "."],
+        ];
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut results = Vec::new();
+        for arguments in commands {
+            let result = run(&scratch, arguments);
+            results.push((arguments, result));
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        for (arguments, (code, stdout, stderr)) in results {
+            assert_eq!((code, stdout.as_str()), (3, ""), "{arguments:?}: {stderr}");
+            assert!(
+                stderr.starts_with("excerpt: could not read "),
+                "{arguments:?}: {stderr}"
+            );
+            assert!(stderr.contains("locked"), "{arguments:?}: {stderr}");
+            assert!(
+                stderr.contains("no .rs, .ts, .mts, .cts, or .tsx file under ."),
+                "{arguments:?}: {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_more_source_files_than_a_call_reads_follow_a_directory_it_cannot_read_then_it_exits_3_naming_the_read_failure()
+     {
+        let scratch = Scratch::new();
+        scratch.write("a/x.rs", "fn plan() {}\n");
+        for index in 0..=FILES_MAX {
+            let name = format!("b/f{index}.rs");
+            scratch.write(&name, "fn plan() {}\n");
+        }
+        let locked = scratch.root.join("a");
+        let commands: [&[&str]; 3] = [
+            &["outline", "."],
+            &["show", "plan", "."],
+            &["uses", "plan", "."],
+        ];
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let mut results = Vec::new();
+        for arguments in commands {
+            let result = run(&scratch, arguments);
+            results.push((arguments, result));
+        }
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+        for (arguments, (code, stdout, stderr)) in results {
+            assert_eq!((code, stdout.as_str()), (3, ""), "{arguments:?}: {stderr}");
+            assert!(
+                stderr.starts_with("excerpt: could not read "),
+                "{arguments:?}: {stderr}"
+            );
+            assert!(
+                stderr.contains("Permission denied"),
+                "{arguments:?}: {stderr}"
+            );
+            assert!(
+                stderr.ends_with("more than 20000 source files; name a narrower path\n"),
+                "{arguments:?}: {stderr}"
+            );
+        }
     }
 }
 
