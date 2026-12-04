@@ -1,6 +1,26 @@
 use super::*;
-use crate::cli::Place;
+use crate::cli::{Command, Place, parse_arguments};
 use crate::item::{Item, Kind, Lines};
+
+const LINE_PLACEHOLDER: &str = "LINE";
+const LINE_EXAMPLE: &str = "12";
+
+fn assert_every_command_parses(offered: &[Vec<String>]) {
+    assert!(!offered.is_empty(), "the text offers commands");
+    for arguments in offered {
+        let parsed = parse_arguments(arguments);
+        assert!(parsed.is_ok(), "{arguments:?}");
+        match parsed {
+            Ok(Command::Show { name, .. }) => {
+                assert!(crate::query::parse(&name).is_ok(), "{name}");
+            }
+            Ok(Command::Uses { name, .. }) => {
+                assert!(crate::uses::parse(&name).is_ok(), "{name}");
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+}
 
 fn item(kind: Kind, path: &[&str], first: usize, last: usize) -> Item {
     let path = path.iter().map(|segment| (*segment).to_owned()).collect();
@@ -402,7 +422,6 @@ mod given_place_refusals {
 
 mod given_a_guard_denial {
     use super::*;
-    use crate::cli::{Command, parse_arguments};
     use crate::guard::{Denial, Reader};
 
     fn denial(reader: Reader, path: &str) -> Denial {
@@ -413,7 +432,8 @@ mod given_a_guard_denial {
     }
 
     #[test]
-    fn when_rendered_then_it_names_the_read_and_offers_outline_and_show_on_its_path() {
+    fn when_rendered_then_it_names_the_read_and_offers_outline_show_and_show_at_a_line_on_its_path()
+    {
         let message = guard_denial(&denial(Reader::SedRange, "'my plan.rs'"));
 
         assert_eq!(
@@ -422,10 +442,12 @@ mod given_a_guard_denial {
              Read code by item instead:\n\
              \x20 excerpt outline 'my plan.rs'\n\
              \x20 excerpt show NAME 'my plan.rs'\n\
-             `outline` lists every item in the file with the lines it spans; `show` prints \
-             the one NAME names, whole, NAME written as the outline prints it. A line no item \
-             holds, such as an import or the line a compiler error names, is read with the \
-             Read tool's offset and limit.\n"
+             \x20 excerpt show 'my plan.rs':LINE\n\
+             `outline` lists every item in the file with the lines it spans; `show NAME` \
+             prints the one NAME names, whole, NAME written as the outline prints it; `show` \
+             at LINE, the line wanted, such as the first line of a blocked range, prints the \
+             item holding it. A line no item holds, such as an import, is read with the Read \
+             tool's offset and limit.\n"
         );
     }
 
@@ -454,16 +476,13 @@ mod given_a_guard_denial {
         let offered: Vec<Vec<String>> = message
             .lines()
             .filter_map(|line| line.strip_prefix("  excerpt "))
-            .map(|arguments| arguments.split_whitespace().map(str::to_owned).collect())
+            .map(|arguments| {
+                let placed = arguments.replace(LINE_PLACEHOLDER, LINE_EXAMPLE);
+                placed.split_whitespace().map(str::to_owned).collect()
+            })
             .collect();
-        assert_eq!(offered.len(), 2, "{message}");
-        for arguments in &offered {
-            let parsed = parse_arguments(arguments);
-            assert!(parsed.is_ok(), "{arguments:?}");
-            if let Ok(Command::Show { name, .. }) = parsed {
-                assert!(crate::query::parse(&name).is_ok(), "{name}");
-            }
-        }
+        assert_eq!(offered.len(), 3, "{message}");
+        assert_every_command_parses(&offered);
     }
 }
 
@@ -625,23 +644,26 @@ mod given_a_usage_fault {
 mod given_the_subagent_brief {
     use super::*;
     use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
-    use crate::cli::{Command, parse_arguments};
 
     #[test]
-    fn when_rendered_then_it_names_the_item_commands_and_the_reads_the_guard_refuses() {
+    fn when_rendered_then_it_names_the_reading_commands_and_the_reads_the_guard_refuses() {
         let brief = subagent_brief();
 
         let expected = format!(
             "Read Rust and TypeScript code (.rs, .ts, .mts, .cts, or .tsx) by item with excerpt:\n\
              \x20 excerpt outline PATH\n\
              \x20 excerpt show NAME [PATH]\n\
+             \x20 excerpt show PATH:LINE\n\
+             \x20 excerpt uses NAME [PATH]\n\
              `outline` lists every item in a file, or in each source file under a directory, \
-             with the lines it spans; `show` prints the one NAME names, whole, NAME written as \
-             the outline prints it. The excerpt plugin's hook refuses printing these files' \
-             lines from Bash through a `sed -n` line range, `awk` line numbers, `head`, `tail`, \
-             or `cat`, and refuses a Read of one past {SUBAGENT_READ_LINES_MAX} lines that \
-             names no offset or limit. A line no item holds, such as an import or the line a \
-             compiler error names, is read with the Read tool's offset and limit.\n"
+             with the lines it spans; `show NAME` prints the one NAME names, whole, NAME \
+             written as the outline prints it; `show PATH:LINE` prints the item holding the \
+             line, such as the line a compiler error names; `uses` prints each line using NAME \
+             beneath the item holding it, in place of `grep -n NAME`. The excerpt plugin's \
+             hook refuses printing these files' lines from Bash through a `sed -n` line range, \
+             `awk` line numbers, `head`, `tail`, or `cat`, and refuses a Read of one past \
+             {SUBAGENT_READ_LINES_MAX} lines that names no offset or limit. A line no item \
+             holds, such as an import, is read with the Read tool's offset and limit.\n"
         );
         assert_eq!(brief, expected);
     }
@@ -653,16 +675,13 @@ mod given_the_subagent_brief {
         let offered: Vec<Vec<String>> = brief
             .lines()
             .filter_map(|line| line.strip_prefix("  excerpt "))
-            .map(|arguments| arguments.split_whitespace().map(str::to_owned).collect())
+            .map(|arguments| {
+                let placed = arguments.replace(LINE_PLACEHOLDER, LINE_EXAMPLE);
+                placed.split_whitespace().map(str::to_owned).collect()
+            })
             .collect();
-        assert_eq!(offered.len(), 2, "{brief}");
-        for arguments in &offered {
-            let parsed = parse_arguments(arguments);
-            assert!(parsed.is_ok(), "{arguments:?}");
-            if let Ok(Command::Show { name, .. }) = parsed {
-                assert!(crate::query::parse(&name).is_ok(), "{name}");
-            }
-        }
+        assert_eq!(offered.len(), 4, "{brief}");
+        assert_every_command_parses(&offered);
     }
 
     #[test]
