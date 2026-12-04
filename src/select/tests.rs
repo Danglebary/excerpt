@@ -220,3 +220,74 @@ impl Plan {
         );
     }
 }
+
+mod given_a_line_of_a_file {
+    use super::*;
+    use crate::item::outline;
+    use crate::language::Language;
+
+    fn at(text: &str, line: usize) -> AtLine {
+        let items = outline(Language::Rust, text).items;
+        let query = LineQuery {
+            items: &items,
+            text,
+            line,
+        };
+        at_line(&query)
+    }
+
+    const PLAN: &str = "\
+#[derive(Debug)]
+pub struct Plan;
+
+impl Plan {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self) {}
+}
+";
+
+    #[test]
+    fn when_it_is_past_the_last_line_then_the_line_count_is_named() {
+        assert_eq!(at(PLAN, 11), AtLine::PastEnd { line_count: 10 });
+    }
+
+    #[test]
+    fn when_it_is_the_last_line_then_the_item_holding_it_is_printable() {
+        assert_eq!(at(PLAN, 10), AtLine::Printable(1));
+    }
+
+    #[test]
+    fn when_a_short_item_holds_it_then_the_item_is_printable() {
+        assert_eq!(at(PLAN, 6), AtLine::Printable(2));
+    }
+
+    #[test]
+    fn when_an_item_longer_than_a_show_prints_holds_it_then_it_is_too_long() {
+        let mut text = String::from("fn long() {\n");
+        for _ in 0..ITEM_LINES_MAX {
+            text.push_str("    step();\n");
+        }
+        text.push_str("}\n");
+
+        assert_eq!(at(&text, 2), AtLine::TooLong(0));
+    }
+
+    #[test]
+    fn when_no_item_holds_it_then_it_is_unheld() {
+        assert_eq!(at("use std::fs;\n\nfn a() {}\n", 1), AtLine::Unheld);
+    }
+
+    #[test]
+    fn when_items_side_by_side_hold_it_then_each_is_listed() {
+        assert_eq!(
+            at("struct A; struct B;\n", 1),
+            AtLine::SideBySide {
+                items: vec![0, 1],
+                count: 2
+            }
+        );
+    }
+}

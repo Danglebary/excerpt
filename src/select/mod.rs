@@ -103,6 +103,58 @@ pub enum Holding {
     SideBySide { items: Vec<usize>, count: usize },
 }
 
+pub struct LineQuery<'file> {
+    pub items: &'file [Item],
+    pub text: &'file str,
+    pub line: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AtLine {
+    PastEnd { line_count: usize },
+    Printable(usize),
+    TooLong(usize),
+    Unheld,
+    SideBySide { items: Vec<usize>, count: usize },
+}
+
+/// # Panics
+///
+/// When the query's line is 0, since lines are numbered from 1.
+#[must_use]
+pub fn at_line(query: &LineQuery<'_>) -> AtLine {
+    let LineQuery { items, text, line } = *query;
+    assert!(line >= 1, "lines are numbered from 1");
+    let line_count = text.lines().count();
+    if line > line_count {
+        return AtLine::PastEnd { line_count };
+    }
+    match holding(items, line) {
+        Holding::Innermost(index) => {
+            let Some(item) = items.get(index) else {
+                unreachable!("the innermost item is one of its file's outline");
+            };
+            assert!(
+                item.lines().last() <= line_count,
+                "an item ends within its file"
+            );
+            if printable(item) {
+                AtLine::Printable(index)
+            } else {
+                AtLine::TooLong(index)
+            }
+        }
+        Holding::Unheld => AtLine::Unheld,
+        Holding::SideBySide {
+            items: side_by_side,
+            count,
+        } => AtLine::SideBySide {
+            items: side_by_side,
+            count,
+        },
+    }
+}
+
 /// # Panics
 ///
 /// When `line` is 0, since lines are numbered from 1.
@@ -146,7 +198,11 @@ pub fn holding(items: &[Item], line: usize) -> Holding {
 
 const fn holds(item: &Item, line: usize) -> bool {
     let lines = item.lines();
-    lines.first() <= line && line <= lines.last()
+    if lines.first() <= line {
+        line <= lines.last()
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]

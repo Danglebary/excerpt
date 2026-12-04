@@ -346,6 +346,14 @@ mod given_place_refusals {
     }
 
     #[test]
+    fn when_the_line_is_past_the_end_of_a_one_line_file_then_its_line_is_named_singular() {
+        assert_eq!(
+            past_end(&place(12), 1),
+            "excerpt: line 12 is past the end of src/lib.rs, which holds 1 line\n"
+        );
+    }
+
+    #[test]
     fn when_items_side_by_side_hold_the_line_then_each_is_listed() {
         let headers = [
             "src/lib.rs:3-3 struct A".to_owned(),

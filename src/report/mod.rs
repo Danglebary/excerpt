@@ -666,7 +666,8 @@ pub fn past_end(place: &Place, line_count: usize) -> String {
         *line > line_count,
         "a line past a file's end is beyond its line count"
     );
-    format!("excerpt: line {line} is past the end of {path}, which holds {line_count} lines\n")
+    let noun = noun_for(line_count, "line", "lines");
+    format!("excerpt: line {line} is past the end of {path}, which holds {line_count} {noun}\n")
 }
 
 pub struct SideBySide<'refusal> {
