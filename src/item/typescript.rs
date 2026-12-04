@@ -1,10 +1,11 @@
 use tree_sitter::Node;
 
-use super::{Found, Grammar, Kind, NameNode, field_text, node_text};
+use super::{Found, Grammar, Kind, NameNode, field_text, name_child, node_text};
 
 pub(super) const GRAMMAR: Grammar = Grammar {
     classify,
     leading: &["comment", "decorator"],
+    attached: &["decorator"],
     identifiers: &[
         "identifier",
         "type_identifier",
@@ -49,7 +50,7 @@ fn classify<'tree>(node: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
 }
 
 fn named<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
-    let Some(name_node) = declaration.child_by_field_name("name") else {
+    let Some(name_node) = name_child(declaration) else {
         return Vec::new();
     };
     vec![Found {
@@ -61,7 +62,7 @@ fn named<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Found<'
 }
 
 fn anonymous<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
-    let (name, name_node) = match declaration.child_by_field_name("name") {
+    let (name, name_node) = match name_child(declaration) {
         Some(name_node) => (
             node_text(name_node, text).to_owned(),
             NameNode::Field(name_node),
@@ -80,7 +81,7 @@ fn anonymous<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Fou
 }
 
 fn container<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
-    let Some(name_node) = declaration.child_by_field_name("name") else {
+    let Some(name_node) = name_child(declaration) else {
         return Vec::new();
     };
     let name = node_text(name_node, text).to_owned();
@@ -106,7 +107,7 @@ fn declarators<'tree>(declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>>
         if declarator.kind() != "variable_declarator" {
             continue;
         }
-        let Some(name_node) = declarator.child_by_field_name("name") else {
+        let Some(name_node) = name_child(declarator) else {
             continue;
         };
         if name_node.kind() != "identifier" {

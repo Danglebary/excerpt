@@ -166,6 +166,21 @@ mod given_outline {
     }
 
     #[test]
+    fn when_run_on_a_directory_holding_a_method_missing_its_name_then_every_file_is_outlined() {
+        let scratch = Scratch::new();
+        scratch.write("src/a.ts", "class A {\n  () {}\n  ok() {}\n}\n");
+        scratch.write("src/b.rs", "fn b() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["outline", "src"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "src/a.ts\n  1-4 class A\n    3-3 method A.ok\n  (a syntax error at line 1; items past it may be missing)\nsrc/b.rs\n  1-1 fn b\n"
+        );
+    }
+
+    #[test]
     fn when_run_on_more_files_than_workers_then_they_are_outlined_in_name_order() {
         let scratch = Scratch::new();
         let file_count = WORKERS_MAX.checked_mul(3).unwrap();
