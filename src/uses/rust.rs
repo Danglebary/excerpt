@@ -16,6 +16,12 @@ const IDENTIFIER_KINDS: [&str; 4] = [
     "shorthand_field_identifier",
 ];
 const TOKEN_TREE_IDENTIFIER_KEYWORDS: [&str; 3] = ["default", "union", "gen"];
+const TOKEN_TREE_KINDS: [&str; 4] = [
+    "token_tree",
+    "token_repetition",
+    "token_tree_pattern",
+    "token_repetition_pattern",
+];
 const NOT_NAMING_PARENTS: [&str; 2] = ["label", "lifetime"];
 const NOT_NAMING_TOKEN_TREE_PREFIXES: [&str; 2] = ["'", "$"];
 const DROPPED_PATH_HEADS: [&str; 3] = ["crate", "self", "super"];
@@ -24,14 +30,17 @@ const SELF_TYPE: &str = "Self";
 
 fn read(leaf: &Leaf<'_, '_>) -> Reading {
     let parent = leaf.parent();
-    let in_token_tree = parent.kind() == "token_tree";
+    let in_token_tree = is_token_tree(parent);
     let kind = leaf.node.kind();
     if IDENTIFIER_KINDS.contains(&kind) {
         if !leaf.node.is_named() {
             return Reading::NotAName;
         }
     } else if in_token_tree {
-        if leaf.node.is_named() || !TOKEN_TREE_IDENTIFIER_KEYWORDS.contains(&kind) {
+        if leaf.node.is_named() {
+            return Reading::NotAName;
+        }
+        if !TOKEN_TREE_IDENTIFIER_KEYWORDS.contains(&kind) {
             return Reading::NotAName;
         }
     } else {
@@ -60,16 +69,18 @@ fn read(leaf: &Leaf<'_, '_>) -> Reading {
 fn written_path(leaf: &Leaf<'_, '_>) -> WrittenPath {
     let mut reversed = vec![segment_text(leaf.node, leaf.text)];
     let parent = leaf.parent();
-    let top_depth = if parent.kind() == "token_tree" {
-        if token_tree_path(leaf, &mut reversed).is_err() {
+    let top_depth = if is_token_tree(parent) {
+        let Ok(qualifier) = token_tree_path(leaf) else {
             return WrittenPath::Unresolved;
-        }
+        };
+        reversed.extend(qualifier);
         leaf.ancestors.len()
     } else if is_scoped_name(parent, leaf.node) {
         if let Some(path) = parent.child_by_field_name("path") {
-            if descend(path, leaf.text, &mut reversed).is_err() {
+            let Ok(qualifier) = descend(path, leaf.text) else {
                 return WrittenPath::Unresolved;
-            }
+            };
+            reversed.extend(qualifier);
         }
         let Some(depth) = leaf.ancestors.len().checked_sub(1) else {
             unreachable!("a leaf with a parent has an ancestor");
@@ -82,10 +93,15 @@ fn written_path(leaf: &Leaf<'_, '_>) -> WrittenPath {
         unreachable!("the path's top node sits among the leaf's ancestors or is the leaf");
     };
     let top = leaf.ancestors.get(top_depth).copied().unwrap_or(leaf.node);
-    if use_list_path(&UseListPath { top, above }, leaf.text, &mut reversed).is_err() {
+    let Ok(prefix) = use_list_path(&UseListPath { top, above }, leaf.text) else {
         return WrittenPath::Unresolved;
-    }
+    };
+    reversed.extend(prefix);
     resolved(leaf, reversed)
+}
+
+fn is_token_tree(node: Node<'_>) -> bool {
+    TOKEN_TREE_KINDS.contains(&node.kind())
 }
 
 fn is_scoped_name(parent: Node<'_>, node: Node<'_>) -> bool {
@@ -105,7 +121,12 @@ fn segment_text(node: Node<'_>, text: &str) -> String {
         .to_owned()
 }
 
-fn descend(path: Node<'_>, text: &str, reversed: &mut Vec<String>) -> Result<(), Unresolved> {
+fn descend(path: Node<'_>, text: &str) -> Result<Vec<String>, Unresolved> {
+    assert!(
+        path.end_byte() <= text.len(),
+        "a path's node lies within the text"
+    );
+    let mut reversed = Vec::new();
     let mut current = path;
     for _ in 0..PATH_SEGMENTS_MAX {
         let next = match current.kind() {
@@ -115,13 +136,13 @@ fn descend(path: Node<'_>, text: &str, reversed: &mut Vec<String>) -> Result<(),
                 };
                 reversed.push(segment_text(name, text));
                 let Some(path) = current.child_by_field_name("path") else {
-                    return Ok(());
+                    return Ok(reversed);
                 };
                 path
             }
             "identifier" | "type_identifier" | "crate" | "self" | "super" => {
                 reversed.push(segment_text(current, text));
-                return Ok(());
+                return Ok(reversed);
             }
             "generic_type" | "qualified_type" => {
                 let Some(inner) = current.child_by_field_name("type") else {
@@ -142,23 +163,28 @@ fn descend(path: Node<'_>, text: &str, reversed: &mut Vec<String>) -> Result<(),
     Err(Unresolved)
 }
 
-fn token_tree_path(leaf: &Leaf<'_, '_>, reversed: &mut Vec<String>) -> Result<(), Unresolved> {
+fn token_tree_path(leaf: &Leaf<'_, '_>) -> Result<Vec<String>, Unresolved> {
+    assert!(
+        is_token_tree(leaf.parent()),
+        "a token tree's path is read from a leaf of one"
+    );
+    let mut reversed = Vec::new();
     let mut current = leaf.node;
     for _ in 0..PATH_SEGMENTS_MAX {
         let Some(separator) = current.prev_sibling() else {
-            return Ok(());
+            return Ok(reversed);
         };
         if separator.kind() != "::" {
-            return Ok(());
+            return Ok(reversed);
         }
         let Some(segment) = separator.prev_sibling() else {
-            return Ok(());
+            return Ok(reversed);
         };
         match segment.kind() {
             "identifier" | "crate" | "self" | "super" => {
                 reversed.push(segment_text(segment, leaf.text));
             }
-            _ => return Ok(()),
+            _ => return Ok(reversed),
         }
         current = segment;
     }
@@ -170,39 +196,41 @@ struct UseListPath<'path, 'tree> {
     above: &'path [Node<'tree>],
 }
 
-fn use_list_path(
-    path: &UseListPath<'_, '_>,
-    text: &str,
-    reversed: &mut Vec<String>,
-) -> Result<(), Unresolved> {
+fn use_list_path(path: &UseListPath<'_, '_>, text: &str) -> Result<Vec<String>, Unresolved> {
+    assert!(
+        path.top.end_byte() <= text.len(),
+        "a path's top node lies within the text"
+    );
+    let mut reversed = Vec::new();
     let mut child = path.top;
     let mut ancestors = path.above.iter().rev().copied();
     for _ in 0..PATH_SEGMENTS_MAX {
         let Some(mut list) = ancestors.next() else {
-            return Ok(());
+            return Ok(reversed);
         };
         if list.kind() == "use_as_clause" {
             if list.child_by_field_name("path") != Some(child) {
-                return Ok(());
+                return Ok(reversed);
             }
             let Some(above) = ancestors.next() else {
-                return Ok(());
+                return Ok(reversed);
             };
             list = above;
         }
         if list.kind() != "use_list" {
-            return Ok(());
+            return Ok(reversed);
         }
         let Some(scoped) = ancestors.next() else {
-            return Ok(());
+            return Ok(reversed);
         };
         if scoped.kind() != "scoped_use_list" {
-            return Ok(());
+            return Ok(reversed);
         }
         let Some(prefix) = scoped.child_by_field_name("path") else {
-            return Ok(());
+            return Ok(reversed);
         };
-        descend(prefix, text, reversed)?;
+        let segments = descend(prefix, text)?;
+        reversed.extend(segments);
         child = scoped;
     }
     Err(Unresolved)

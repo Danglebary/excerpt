@@ -100,6 +100,38 @@ mod given_a_name {
     fn when_parsed_holding_only_blanks_then_it_is_refused_as_blank() {
         assert_eq!(parse("  "), Err(QueryFault::Empty));
     }
+
+    #[test]
+    fn when_parsed_starting_with_a_digit_then_it_is_refused() {
+        for text in ["12", "1u8", "Fold::1u8"] {
+            let Some(segment) = text.rsplit("::").next() else {
+                unreachable!("a split yields a first piece");
+            };
+
+            assert_eq!(
+                parse(text),
+                Err(QueryFault::NotOneIdentifier(segment.to_owned())),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_parsed_holding_a_digit_or_dollar_past_a_start_then_it_is_one_segment() {
+        for text in ["fold2", "_1", "$store", "a$b"] {
+            assert_eq!(name(text).segments(), [text]);
+        }
+    }
+
+    #[test]
+    fn when_parsed_leading_with_a_kind_keyword_before_no_name_then_it_is_refused_naming_none() {
+        assert_eq!(
+            parse("impl Display for Fold"),
+            Err(QueryFault::LeadingKindBeforeNoName {
+                keyword: "impl".to_owned(),
+            })
+        );
+    }
 }
 
 mod given_the_screen {
@@ -286,6 +318,69 @@ mod given_rust_leaves {
 
         assert_eq!(rows(&uses), [(1, Some("src/a.rs:1-1 fn f"))]);
     }
+
+    #[test]
+    fn when_an_item_s_uses_on_a_line_surround_a_nested_item_s_then_each_reports_the_line_once() {
+        let uses = searched(
+            Language::Rust,
+            "mod m { use a::Foo; fn b() { Foo } use c::Foo; }\n",
+            "Foo",
+        );
+
+        assert_eq!(
+            rows(&uses),
+            [
+                (1, Some("src/a.rs:1-1 mod m")),
+                (1, Some("src/a.rs:1-1 fn m::b"))
+            ]
+        );
+    }
+
+    #[test]
+    fn when_a_macro_repetition_holds_default_then_it_is_a_use() {
+        let uses = searched(
+            Language::Rust,
+            "macro_rules! m {\n    () => { $( Default::default(); )* };\n}\n",
+            "default",
+        );
+
+        assert_eq!(rows(&uses), [(2, Some("src/a.rs:1-3 macro m"))]);
+    }
+
+    #[test]
+    fn when_a_macro_repetition_holds_a_loop_label_then_it_is_a_text_match() {
+        let uses = searched(
+            Language::Rust,
+            "macro_rules! m {\n    () => { $( 'Fold: loop {} )* };\n}\n",
+            "Fold",
+        );
+
+        assert_eq!(rows(&uses), []);
+        assert_eq!(uses.text_match_lines, [2]);
+    }
+
+    #[test]
+    fn when_a_macro_matcher_holds_default_then_it_is_a_use() {
+        let uses = searched(
+            Language::Rust,
+            "macro_rules! m {\n    (Default::default) => {};\n}\n",
+            "default",
+        );
+
+        assert_eq!(rows(&uses), [(2, Some("src/a.rs:1-3 macro m"))]);
+    }
+
+    #[test]
+    fn when_a_macro_repeated_matcher_holds_a_loop_label_then_it_is_a_text_match() {
+        let uses = searched(
+            Language::Rust,
+            "macro_rules! m {\n    ($('Fold)*) => {};\n}\n",
+            "Fold",
+        );
+
+        assert_eq!(rows(&uses), []);
+        assert_eq!(uses.text_match_lines, [2]);
+    }
 }
 
 mod given_typescript_leaves {
@@ -423,13 +518,25 @@ mod given_a_qualified_name {
     }
 
     #[test]
-    fn when_self_is_written_in_a_trait_body_then_it_is_an_other_use() {
-        let text = "trait Make {\n    fn make() -> Self {\n        Self::new()\n    }\n}\n";
+    fn when_self_is_written_in_a_trait_body_inside_an_impl_then_it_is_an_other_use() {
+        let text = "impl Fold {\n    fn f() {\n        trait Make {\n            fn make() -> Self {\n                Self::new()\n            }\n        }\n    }\n}\n";
 
         let uses = searched(Language::Rust, text, "Fold::new");
 
         assert_eq!(rows(&uses), []);
-        assert_eq!(uses.other_use_lines, [3]);
+        assert_eq!(uses.other_use_lines, [5]);
+    }
+
+    #[test]
+    fn when_a_macro_repetition_writes_the_path_then_it_matches() {
+        let uses = searched(
+            Language::Rust,
+            "macro_rules! m {\n    ($($x:expr),*) => { $( outer::Fold::new($x); )* };\n}\n",
+            "outer::Fold::new",
+        );
+
+        assert_eq!(rows(&uses), [(2, Some("src/a.rs:1-3 macro m"))]);
+        assert_eq!(uses.other_use_lines, Vec::<usize>::new());
     }
 
     #[test]
