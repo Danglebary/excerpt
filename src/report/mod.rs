@@ -779,6 +779,9 @@ pub fn query_fault(fault: &QueryFault) -> String {
         QueryFault::LeadingKind { keyword, name } => format!(
             "excerpt: `uses` takes a name without its kind, and `{keyword}` is one; pass `{name}`\n"
         ),
+        QueryFault::LeadingKindBeforeNoName { keyword } => format!(
+            "excerpt: `uses` takes a name without its kind, and `{keyword}` is one; `uses` takes a name whose every segment is one identifier, such as `Fold` or `Fold::new`\n"
+        ),
         QueryFault::NotOneIdentifier(segment) => format!(
             "excerpt: `{segment}` is not one identifier; `uses` takes a name whose every segment is one, such as `Fold` or `Fold::new`\n"
         ),

@@ -17,6 +17,7 @@ pub enum QueryFault {
     Empty,
     EmptySegment(String),
     LeadingKind { keyword: String, name: String },
+    LeadingKindBeforeNoName { keyword: String },
     NotOneIdentifier(String),
 }
 

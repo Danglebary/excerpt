@@ -520,6 +520,16 @@ mod given_a_query_fault {
     }
 
     #[test]
+    fn when_a_kind_keyword_leads_no_name_then_the_message_names_the_shape_to_pass() {
+        assert_eq!(
+            query_fault(&QueryFault::LeadingKindBeforeNoName {
+                keyword: "impl".to_owned(),
+            }),
+            "excerpt: `uses` takes a name without its kind, and `impl` is one; `uses` takes a name whose every segment is one identifier, such as `Fold` or `Fold::new`\n"
+        );
+    }
+
+    #[test]
     fn when_a_segment_is_not_one_identifier_then_the_message_names_the_shape_to_pass() {
         assert_eq!(
             query_fault(&QueryFault::NotOneIdentifier("Display for Fold".to_owned())),

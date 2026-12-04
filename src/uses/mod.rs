@@ -11,6 +11,8 @@ mod typescript;
 pub const USE_LINE_BYTES_MAX: usize = 200;
 const PATH_SEGMENTS_MAX: usize = 64;
 const PRIVATE_NAME_PREFIX: char = '#';
+const DOLLAR: char = '$';
+const IDENTIFIER_START_EXTRAS: [char; 2] = ['_', DOLLAR];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Name {
@@ -65,36 +67,66 @@ pub enum Enclosing {
 ///
 /// # Panics
 ///
-/// When a name parsed with a kind holds no whitespace to split the kind's keyword at.
+/// When a name parsed with a kind holds no whitespace to split the kind's keyword at, or a
+/// parsed name holds no segment.
 pub fn parse(text: &str) -> Result<Name, QueryFault> {
     let query = query::parse(text)?;
-    if query.kind().is_some() {
-        let Some((keyword, rest)) = text.trim().split_once(char::is_whitespace) else {
-            unreachable!("a kind keyword is split off at whitespace");
-        };
-        return Err(QueryFault::LeadingKind {
+    let named = name_of(query.segments());
+    if query.kind().is_none() {
+        return named;
+    }
+    let Some((keyword, rest)) = text.trim().split_once(char::is_whitespace) else {
+        unreachable!("a kind keyword is split off at whitespace");
+    };
+    assert!(!keyword.is_empty(), "a kind keyword is a word");
+    match named {
+        Ok(_) => Err(QueryFault::LeadingKind {
             keyword: keyword.to_owned(),
             name: rest.trim().to_owned(),
-        });
+        }),
+        Err(_) => Err(QueryFault::LeadingKindBeforeNoName {
+            keyword: keyword.to_owned(),
+        }),
     }
-    let segments = query.segments().to_vec();
-    for segment in &segments {
+}
+
+fn name_of(segments: &[String]) -> Result<Name, QueryFault> {
+    assert!(!segments.is_empty(), "a parsed name holds a segment");
+    for segment in segments {
         if !is_one_identifier(segment) {
             return Err(QueryFault::NotOneIdentifier(segment.clone()));
         }
     }
-    assert!(!segments.is_empty(), "a parsed name holds a segment");
-    Ok(Name { segments })
+    let name = Name {
+        segments: segments.to_vec(),
+    };
+    assert!(
+        name.segments.len() == segments.len(),
+        "a name keeps every segment"
+    );
+    Ok(name)
 }
 
 fn is_one_identifier(segment: &str) -> bool {
+    assert!(!segment.is_empty(), "a parsed segment holds a character");
     let unprefixed = segment.strip_prefix(PRIVATE_NAME_PREFIX).unwrap_or(segment);
-    if unprefixed.is_empty() {
+    let mut characters = unprefixed.chars();
+    let Some(first) = characters.next() else {
         return false;
+    };
+    if is_identifier_start(first) {
+        characters.all(is_identifier_continue)
+    } else {
+        false
     }
-    unprefixed
-        .chars()
-        .all(|character| unicode_ident::is_xid_continue(character) || character == '$')
+}
+
+fn is_identifier_start(character: char) -> bool {
+    unicode_ident::is_xid_start(character) || IDENTIFIER_START_EXTRAS.contains(&character)
+}
+
+fn is_identifier_continue(character: char) -> bool {
+    unicode_ident::is_xid_continue(character) || character == DOLLAR
 }
 
 impl Name {
@@ -177,7 +209,11 @@ const fn grammar_of(language: Language) -> &'static Grammar {
 pub fn find(search: &Search<'_>) -> FileUses {
     let grammar = grammar_of(search.language);
     let word = search.name.last();
-    let starts = whole_word_starts(search.text, word, grammar.word_extras);
+    let starts = whole_word_starts(&WordSearch {
+        text: search.text,
+        word,
+        extras: grammar.word_extras,
+    });
     if starts.is_empty() {
         return FileUses::Screened;
     }
@@ -224,7 +260,14 @@ fn is_word_character(character: char, extras: &[char]) -> bool {
     unicode_ident::is_xid_continue(character) || extras.contains(&character)
 }
 
-fn whole_word_starts(text: &str, word: &str, extras: &[char]) -> Vec<usize> {
+struct WordSearch<'search> {
+    text: &'search str,
+    word: &'search str,
+    extras: &'search [char],
+}
+
+fn whole_word_starts(search: &WordSearch<'_>) -> Vec<usize> {
+    let WordSearch { text, word, extras } = *search;
     assert!(!word.is_empty(), "a name's segment is not empty");
     let mut starts = Vec::new();
     for (start, _) in text.match_indices(word) {
@@ -251,6 +294,7 @@ fn whole_word_starts(text: &str, word: &str, extras: &[char]) -> Vec<usize> {
             }
         }
     }
+    assert!(starts.is_sorted(), "matches are found in the text's order");
     starts
 }
 
@@ -285,14 +329,22 @@ impl Walk<'_> {
             let node = cursor.node();
             if entering {
                 if node.child_count() == 0 {
-                    next_start = self.class_leaf(
-                        &mut classes,
-                        &LeafAt {
-                            node,
-                            ancestors: &ancestors,
-                            next_start,
-                        },
-                    );
+                    let matched = self.class_leaf(&LeafAt {
+                        node,
+                        ancestors: &ancestors,
+                        next_start,
+                    });
+                    next_start = match matched {
+                        LeafMatch::Unmatched { next_start } => next_start,
+                        LeafMatch::Matched { start_index, class } => {
+                            let Some(slot) = classes.get_mut(start_index) else {
+                                unreachable!("a match index names a class slot");
+                            };
+                            assert!(*slot == Class::Text, "each match is classed by one leaf");
+                            *slot = class;
+                            start_index
+                        }
+                    };
                 } else if cursor.goto_first_child() {
                     ancestors.push(node);
                     continue;
@@ -316,27 +368,37 @@ impl Walk<'_> {
         unreachable!("a walk visits each node at most twice");
     }
 
-    fn class_leaf(&self, classes: &mut [Class], at: &LeafAt<'_, '_>) -> usize {
+    fn class_leaf(&self, at: &LeafAt<'_, '_>) -> LeafMatch {
         let word_length = self.word_length();
+        assert!(word_length > 0, "a name's segment is not empty");
         let end = at.node.end_byte();
         let Some(remaining) = self.starts.get(at.next_start..) else {
             unreachable!("the next match is at most one past the last");
         };
         let skipped = remaining
             .iter()
-            .take_while(|start| start.saturating_add(word_length) < end)
+            .take_while(|start| {
+                let Some(match_end) = start.checked_add(word_length) else {
+                    unreachable!("a match ends within the text");
+                };
+                match_end < end
+            })
             .count();
         let Some(next_start) = at.next_start.checked_add(skipped) else {
             unreachable!("a match index fits in a usize");
         };
+        let unmatched = LeafMatch::Unmatched { next_start };
         let Some(start) = self.starts.get(next_start).copied() else {
-            return next_start;
+            return unmatched;
         };
-        if start.saturating_add(word_length) != end {
-            return next_start;
+        let Some(match_end) = start.checked_add(word_length) else {
+            unreachable!("a match ends within the text");
+        };
+        if match_end != end {
+            return unmatched;
         }
         if start < at.node.start_byte() {
-            return next_start;
+            return unmatched;
         }
         let leaf = Leaf {
             node: at.node,
@@ -344,13 +406,10 @@ impl Walk<'_> {
             text: self.text,
             items: self.items,
         };
-        let class = self.class_of(&leaf, start);
-        let Some(slot) = classes.get_mut(next_start) else {
-            unreachable!("a match index names a class slot");
-        };
-        assert!(*slot == Class::Text, "each match is classed by one leaf");
-        *slot = class;
-        next_start
+        LeafMatch::Matched {
+            start_index: next_start,
+            class: self.class_of(&leaf, start),
+        }
     }
 
     fn class_of(&self, leaf: &Leaf<'_, '_>, start: usize) -> Class {
@@ -374,7 +433,10 @@ impl Walk<'_> {
         }
         match (self.grammar.written_path)(leaf) {
             WrittenPath::Segments(written) => {
-                if path_matches(&written, self.name.segments()) {
+                if path_matches(&Paths {
+                    written: &written,
+                    query: self.name.segments(),
+                }) {
                     Class::Use
                 } else {
                     Class::OtherUse
@@ -391,7 +453,22 @@ struct LeafAt<'at, 'tree> {
     next_start: usize,
 }
 
-fn path_matches(written: &[String], query: &[String]) -> bool {
+enum LeafMatch {
+    Unmatched { next_start: usize },
+    Matched { start_index: usize, class: Class },
+}
+
+struct Paths<'paths> {
+    written: &'paths [String],
+    query: &'paths [String],
+}
+
+fn path_matches(paths: &Paths<'_>) -> bool {
+    let Paths { written, query } = *paths;
+    assert!(
+        query.len() >= 2,
+        "only a qualified name is matched as a path"
+    );
     if written.len() < 2 {
         return false;
     }
@@ -427,15 +504,16 @@ fn gather(gathering: &Gathering<'_>) -> Uses {
                     unreachable!("a match ends within the text");
                 };
                 let enclosing = enclosing(gathering, ByteRange::new(*start, end));
-                push_use_line(
-                    &mut uses.lines,
-                    &LineOfUse {
-                        number,
-                        enclosing,
-                        text,
-                        line_starts: &line_starts,
-                    },
-                );
+                let line = LineOfUse {
+                    number,
+                    enclosing,
+                    text,
+                    line_starts: &line_starts,
+                };
+                if is_unreported(&uses.lines, &line) {
+                    let use_line = use_line(&line);
+                    uses.lines.push(use_line);
+                }
             }
             Class::OtherUse => {
                 assert!(
@@ -466,13 +544,15 @@ fn enclosing(gathering: &Gathering<'_>, span: ByteRange) -> Enclosing {
     let mut innermost: Option<(&Item, usize)> = None;
     for item in gathering.items {
         let bytes = item.bytes();
-        if bytes.start <= span.start && span.end <= bytes.end {
-            let Some(size) = bytes.end.checked_sub(bytes.start) else {
-                unreachable!("a byte range ends after it starts");
-            };
-            let smaller = innermost.is_none_or(|(_, smallest)| size < smallest);
-            if smaller {
-                innermost = Some((item, size));
+        if bytes.start <= span.start {
+            if span.end <= bytes.end {
+                let Some(size) = bytes.end.checked_sub(bytes.start) else {
+                    unreachable!("a byte range ends after it starts");
+                };
+                let smaller = innermost.is_none_or(|(_, smallest)| size < smallest);
+                if smaller {
+                    innermost = Some((item, size));
+                }
             }
         }
     }
@@ -493,14 +573,19 @@ struct LineOfUse<'line> {
     line_starts: &'line [usize],
 }
 
-fn push_use_line(lines: &mut Vec<UseLine>, line: &LineOfUse<'_>) {
-    if let Some(last) = lines.last() {
-        if last.number == line.number {
-            if last.enclosing == line.enclosing {
-                return;
-            }
-        }
-    }
+fn is_unreported(lines: &[UseLine], line: &LineOfUse<'_>) -> bool {
+    let ordered = lines.last().is_none_or(|last| last.number <= line.number);
+    assert!(ordered, "uses are gathered in the text's order");
+    let mut on_its_line = lines
+        .iter()
+        .rev()
+        .take_while(|reported| reported.number == line.number);
+    let reported = on_its_line.any(|reported| reported.enclosing == line.enclosing);
+    !reported
+}
+
+fn use_line(line: &LineOfUse<'_>) -> UseLine {
+    assert!(line.number >= 1, "lines are numbered from 1");
     let whole = line_text(line);
     let (text, extent) = if whole.len() > USE_LINE_BYTES_MAX {
         let cut = whole.floor_char_boundary(USE_LINE_BYTES_MAX);
@@ -515,12 +600,12 @@ fn push_use_line(lines: &mut Vec<UseLine>, line: &LineOfUse<'_>) {
         text.len() <= USE_LINE_BYTES_MAX,
         "a use line is cut to its bound"
     );
-    lines.push(UseLine {
+    UseLine {
         number: line.number,
         text: text.to_owned(),
         extent,
         enclosing: line.enclosing.clone(),
-    });
+    }
 }
 
 fn line_text<'text>(line: &LineOfUse<'text>) -> &'text str {

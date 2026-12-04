@@ -58,20 +58,26 @@ fn written_path(leaf: &Leaf<'_, '_>) -> WrittenPath {
         return WrittenPath::Unresolved;
     };
     let mut reversed = vec![leaf_text];
-    if descend(qualifier, leaf.text, &mut reversed).is_err() {
+    let Ok(segments) = descend(qualifier, leaf.text) else {
         return WrittenPath::Unresolved;
-    }
+    };
+    reversed.extend(segments);
     reversed.reverse();
     WrittenPath::Segments(reversed)
 }
 
-fn descend(qualifier: Node<'_>, text: &str, reversed: &mut Vec<String>) -> Result<(), Unresolved> {
+fn descend(qualifier: Node<'_>, text: &str) -> Result<Vec<String>, Unresolved> {
+    assert!(
+        qualifier.end_byte() <= text.len(),
+        "a qualifier's node lies within the text"
+    );
+    let mut reversed = Vec::new();
     let mut current = qualifier;
     for _ in 0..PATH_SEGMENTS_MAX {
         match current.kind() {
             "identifier" => {
                 reversed.push(node_text(current, text).to_owned());
-                return Ok(());
+                return Ok(reversed);
             }
             "member_expression" | "nested_identifier" => {
                 let Some(property) = current.child_by_field_name("property") else {
