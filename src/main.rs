@@ -103,34 +103,7 @@ struct Collected {
 }
 
 fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
-    let mut roots = Vec::new();
-    for path in paths {
-        let metadata = match fs::metadata(path) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                return Err((
-                    exit_code::IO,
-                    report::read_failure(path, &error.to_string()),
-                ));
-            }
-        };
-        if metadata.is_file() && Language::of_path(Path::new(path)).is_none() {
-            return Err((exit_code::REFUSED, report::unsupported(path)));
-        }
-        let canonical = match fs::canonicalize(path) {
-            Ok(canonical) => canonical,
-            Err(error) => {
-                return Err((
-                    exit_code::IO,
-                    report::read_failure(path, &error.to_string()),
-                ));
-            }
-        };
-        roots.push(Root {
-            canonical,
-            argument: PathBuf::from(path),
-        });
-    }
+    let roots = resolve_roots(paths)?;
     assert_eq!(roots.len(), paths.len(), "every path has its root");
     let mut sources = Vec::new();
     let mut failures = String::new();
@@ -173,9 +146,49 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
         }
     }
     if sources.is_empty() {
-        return Err((exit_code::REFUSED, report::no_sources(paths)));
+        let unwalked = report::no_sources(paths);
+        if failures.is_empty() {
+            return Err((exit_code::REFUSED, unwalked));
+        }
+        failures.push_str(&unwalked);
+        return Err((exit_code::IO, failures));
     }
     Ok(Collected { sources, failures })
+}
+
+fn resolve_roots(paths: &[String]) -> Result<Vec<Root>, (u8, String)> {
+    let mut roots = Vec::new();
+    for path in paths {
+        let metadata = match fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                return Err((
+                    exit_code::IO,
+                    report::read_failure(path, &error.to_string()),
+                ));
+            }
+        };
+        if metadata.is_file() {
+            if Language::of_path(Path::new(path)).is_none() {
+                return Err((exit_code::REFUSED, report::unsupported(path)));
+            }
+        }
+        let canonical = match fs::canonicalize(path) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                return Err((
+                    exit_code::IO,
+                    report::read_failure(path, &error.to_string()),
+                ));
+            }
+        };
+        roots.push(Root {
+            canonical,
+            argument: PathBuf::from(path),
+        });
+    }
+    assert_eq!(roots.len(), paths.len(), "every path has its root");
+    Ok(roots)
 }
 
 /// A walk of one path as git sees it, every option stated: hidden files and whatever
