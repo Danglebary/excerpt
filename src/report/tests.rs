@@ -1,26 +1,6 @@
 use super::*;
-use crate::cli::{Command, Place, parse_arguments};
+use crate::cli::Place;
 use crate::item::{Item, Kind, Lines};
-
-const LINE_PLACEHOLDER: &str = "LINE";
-const LINE_EXAMPLE: &str = "12";
-
-fn assert_every_command_parses(offered: &[Vec<String>]) {
-    assert!(!offered.is_empty(), "the text offers commands");
-    for arguments in offered {
-        let parsed = parse_arguments(arguments);
-        assert!(parsed.is_ok(), "{arguments:?}");
-        match parsed {
-            Ok(Command::Show { name, .. }) => {
-                assert!(crate::query::parse(&name).is_ok(), "{name}");
-            }
-            Ok(Command::Uses { name, .. }) => {
-                assert!(crate::uses::parse(&name).is_ok(), "{name}");
-            }
-            Ok(_) | Err(_) => {}
-        }
-    }
-}
 
 fn item(kind: Kind, path: &[&str], first: usize, last: usize) -> Item {
     let path = path.iter().map(|segment| (*segment).to_owned()).collect();
@@ -468,21 +448,20 @@ mod given_a_guard_denial {
             assert!(message.starts_with(&headline), "{message}");
         }
     }
+}
+
+mod given_a_guard_denial_naming_no_path {
+    use super::*;
+    use crate::guard::{Denial, Reader};
 
     #[test]
-    fn when_rendered_then_every_command_it_offers_parses_against_the_grammar() {
-        let message = guard_denial(&denial(Reader::Cat, "src/plan.rs"));
-
-        let offered: Vec<Vec<String>> = message
-            .lines()
-            .filter_map(|line| line.strip_prefix("  excerpt "))
-            .map(|arguments| {
-                let placed = arguments.replace(LINE_PLACEHOLDER, LINE_EXAMPLE);
-                placed.split_whitespace().map(str::to_owned).collect()
-            })
-            .collect();
-        assert_eq!(offered.len(), 3, "{message}");
-        assert_every_command_parses(&offered);
+    #[should_panic(expected = "a denial names the file it blocked")]
+    fn when_rendered_then_it_crashes() {
+        let denial = Denial {
+            reader: Reader::Cat,
+            path: String::new(),
+        };
+        let _ = guard_denial(&denial);
     }
 }
 
@@ -666,22 +645,6 @@ mod given_the_subagent_brief {
              holds, such as an import, is read with the Read tool's offset and limit.\n"
         );
         assert_eq!(brief, expected);
-    }
-
-    #[test]
-    fn when_rendered_then_every_command_it_offers_parses_against_the_grammar() {
-        let brief = subagent_brief();
-
-        let offered: Vec<Vec<String>> = brief
-            .lines()
-            .filter_map(|line| line.strip_prefix("  excerpt "))
-            .map(|arguments| {
-                let placed = arguments.replace(LINE_PLACEHOLDER, LINE_EXAMPLE);
-                placed.split_whitespace().map(str::to_owned).collect()
-            })
-            .collect();
-        assert_eq!(offered.len(), 4, "{brief}");
-        assert_every_command_parses(&offered);
     }
 
     #[test]

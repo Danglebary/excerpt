@@ -21,7 +21,7 @@ mod support {
         commands
     }
 
-    const PLACE_PLACEHOLDERS: [(&str, &str); 4] = [
+    const NUMBER_PLACEHOLDER_EXAMPLES: [(&str, &str); 4] = [
         ("LINE", "12"),
         ("COLUMN", "5"),
         ("FIRST", "12"),
@@ -34,9 +34,10 @@ mod support {
             let Some(arguments) = line.strip_prefix("  excerpt ") else {
                 continue;
             };
-            let mut filled = arguments.replace(['[', ']'], "").replace("...", "");
-            for (placeholder, place) in PLACE_PLACEHOLDERS {
-                filled = filled.replace(placeholder, place);
+            let unbracketed = arguments.replace(['[', ']'], "");
+            let mut filled = unbracketed.replace("...", "");
+            for (placeholder, example) in NUMBER_PLACEHOLDER_EXAMPLES {
+                filled = filled.replace(placeholder, example);
             }
             offered.push(words(&filled));
         }
@@ -84,6 +85,11 @@ mod given_the_documents {
     use excerpt::guard::{Denial, Reader};
     use excerpt::report::{HELP, guard_denial, subagent_brief};
 
+    const SKILL: &str = "claude-code/excerpt/skills/excerpt/SKILL.md";
+    const README: &str = "README.md";
+    const READINGS_MAX: usize = 16;
+    const DENIAL_PATHS: [&str; 2] = ["src/plan.rs", "'my plan.rs'"];
+
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Reading {
         Outline,
@@ -102,27 +108,58 @@ mod given_the_documents {
         }
     }
 
-    fn readings_shown(shown: &[Vec<String>]) -> Vec<Reading> {
+    const fn reading_after(reading: Reading) -> Option<Reading> {
+        match reading {
+            Reading::Outline => Some(Reading::ShowName),
+            Reading::ShowName => Some(Reading::ShowPlace),
+            Reading::ShowPlace => Some(Reading::Uses),
+            Reading::Uses => None,
+        }
+    }
+
+    const fn replaces_a_blocked_read(reading: Reading) -> bool {
+        match reading {
+            Reading::Outline | Reading::ShowName | Reading::ShowPlace => true,
+            Reading::Uses => false,
+        }
+    }
+
+    fn every_reading() -> Vec<Reading> {
         let mut readings = Vec::new();
-        for arguments in shown {
-            if let Ok(command) = parse_arguments(arguments) {
-                readings.extend(reading(&command));
-            }
+        let mut next = Some(Reading::Outline);
+        while let Some(reading) = next {
+            assert!(
+                readings.len() < READINGS_MAX,
+                "the readings run past {READINGS_MAX}"
+            );
+            assert!(
+                !readings.contains(&reading),
+                "{reading:?} follows one reading alone"
+            );
+            readings.push(reading);
+            next = reading_after(reading);
         }
         readings
     }
 
-    fn every_reading() -> Vec<Reading> {
-        let forms = offered(HELP);
-        assert_every_command_parses("the help", &forms, 1);
-        let mut readings = readings_shown(&forms);
-        readings.dedup();
-        assert!(!readings.is_empty(), "the help lists reading commands");
+    fn readings_shown(shown: &[Vec<String>]) -> Vec<Reading> {
+        let listed = every_reading();
+        let mut readings = Vec::new();
+        for arguments in shown {
+            let Ok(command) = parse_arguments(arguments) else {
+                continue;
+            };
+            let Some(reading) = reading(&command) else {
+                continue;
+            };
+            assert!(listed.contains(&reading), "{reading:?} is a listed reading");
+            readings.push(reading);
+        }
         readings
     }
 
-    fn assert_every_command_parses(source: &str, shown: &[Vec<String>], at_least: usize) {
-        assert!(shown.len() >= at_least, "{source} shows its commands");
+    fn assert_every_command_parses(source: &str, shown: &[Vec<String>]) {
+        assert!(!shown.is_empty(), "{source} shows commands");
         for arguments in shown {
             let parsed = parse_arguments(arguments);
             assert!(parsed.is_ok(), "{source}: {arguments:?}");
@@ -138,54 +175,14 @@ mod given_the_documents {
         }
     }
 
-    fn assert_shows_readings(source: &str, shown: &[Vec<String>], expected: &[Reading]) {
+    fn assert_shows_every_reading(source: &str, shown: &[Vec<String>]) {
         let readings = readings_shown(shown);
-        for reading in expected {
-            assert!(readings.contains(reading), "{source} shows {reading:?}");
+        for reading in every_reading() {
+            assert!(readings.contains(&reading), "{source} shows {reading:?}");
         }
     }
 
-    #[test]
-    fn when_the_skill_is_read_then_every_command_it_shows_parses() {
-        let relative = "claude-code/excerpt/skills/excerpt/SKILL.md";
-        let shown = commands(&read(relative));
-        assert_every_command_parses(relative, &shown, 8);
-    }
-
-    #[test]
-    fn when_the_readme_is_read_then_every_command_it_shows_parses() {
-        let relative = "README.md";
-        let shown = commands(&read(relative));
-        assert_every_command_parses(relative, &shown, 2);
-    }
-
-    #[test]
-    fn when_the_skill_is_read_then_it_shows_every_reading_command() {
-        let relative = "claude-code/excerpt/skills/excerpt/SKILL.md";
-        let shown = commands(&read(relative));
-        assert_shows_readings(relative, &shown, &every_reading());
-    }
-
-    #[test]
-    fn when_the_readme_is_read_then_it_shows_every_reading_command() {
-        let relative = "README.md";
-        let shown = commands(&read(relative));
-        assert_shows_readings(relative, &shown, &every_reading());
-    }
-
-    #[test]
-    fn when_the_subagent_brief_is_rendered_then_every_command_it_shows_parses() {
-        let shown = offered(&subagent_brief());
-        assert_every_command_parses("the subagent brief", &shown, 4);
-    }
-
-    #[test]
-    fn when_the_subagent_brief_is_rendered_then_it_shows_every_reading_command() {
-        let shown = offered(&subagent_brief());
-        assert_shows_readings("the subagent brief", &shown, &every_reading());
-    }
-
-    fn denials() -> Vec<(Reader, Vec<Vec<String>>)> {
+    fn denials() -> Vec<(String, Vec<Vec<String>>)> {
         let readers = [
             Reader::SedRange,
             Reader::AwkRange,
@@ -196,37 +193,103 @@ mod given_the_documents {
         ];
         let mut denials = Vec::new();
         for reader in readers {
-            let denial = Denial {
-                reader,
-                path: "'my plan.rs'".to_owned(),
-            };
-            let message = guard_denial(&denial);
-            denials.push((reader, offered(&message)));
+            for path in DENIAL_PATHS {
+                let denial = Denial {
+                    reader,
+                    path: path.to_owned(),
+                };
+                let message = guard_denial(&denial);
+                let source = format!("the {reader:?} denial of {path}");
+                denials.push((source, offered(&message)));
+            }
         }
         denials
     }
 
     #[test]
+    fn when_the_help_is_read_then_every_command_it_shows_parses() {
+        let shown = offered(HELP);
+        assert_every_command_parses("the help", &shown);
+    }
+
+    #[test]
+    fn when_the_help_is_read_then_it_shows_every_reading_command() {
+        let shown = offered(HELP);
+        assert_shows_every_reading("the help", &shown);
+    }
+
+    #[test]
+    fn when_the_skill_is_read_then_every_command_it_shows_parses() {
+        let shown = commands(&read(SKILL));
+        assert!(shown.len() >= 8, "{SKILL} shows its commands");
+        assert_every_command_parses(SKILL, &shown);
+    }
+
+    #[test]
+    fn when_the_readme_is_read_then_every_command_it_shows_parses() {
+        let shown = commands(&read(README));
+        assert!(shown.len() >= 2, "{README} shows its commands");
+        assert_every_command_parses(README, &shown);
+    }
+
+    #[test]
+    fn when_the_skill_is_read_then_it_shows_every_reading_command() {
+        let shown = commands(&read(SKILL));
+        assert_shows_every_reading(SKILL, &shown);
+    }
+
+    #[test]
+    fn when_the_readme_is_read_then_it_shows_every_reading_command() {
+        let shown = commands(&read(README));
+        assert_shows_every_reading(README, &shown);
+    }
+
+    #[test]
+    fn when_the_subagent_brief_is_rendered_then_every_command_it_shows_parses() {
+        let shown = offered(&subagent_brief());
+        assert_eq!(shown.len(), 4, "the subagent brief shows its commands");
+        assert_every_command_parses("the subagent brief", &shown);
+    }
+
+    #[test]
+    fn when_the_subagent_brief_is_rendered_then_it_shows_every_reading_command() {
+        let shown = offered(&subagent_brief());
+        assert_shows_every_reading("the subagent brief", &shown);
+    }
+
+    #[test]
     fn when_a_guard_denial_is_rendered_then_every_command_it_shows_parses() {
-        for (reader, shown) in denials() {
-            assert_every_command_parses(&format!("the {reader:?} denial"), &shown, 3);
+        for (source, shown) in denials() {
+            assert_eq!(shown.len(), 3, "{source} shows its commands");
+            assert_every_command_parses(&source, &shown);
         }
     }
 
     #[test]
-    fn when_a_guard_denial_is_rendered_then_it_shows_every_reading_command_but_uses() {
-        let mut expected = every_reading();
-        expected.retain(|reading| *reading != Reading::Uses);
-        for (reader, shown) in denials() {
-            assert_shows_readings(&format!("the {reader:?} denial"), &shown, &expected);
-        }
-    }
-
-    #[test]
-    fn when_a_guard_denial_is_rendered_then_it_shows_no_uses() {
-        for (reader, shown) in denials() {
+    fn when_a_guard_denial_is_rendered_then_it_shows_every_reading_that_replaces_a_blocked_read() {
+        for (source, shown) in denials() {
             let readings = readings_shown(&shown);
-            assert!(!readings.contains(&Reading::Uses), "the {reader:?} denial");
+            for reading in every_reading() {
+                if replaces_a_blocked_read(reading) {
+                    assert!(readings.contains(&reading), "{source} shows {reading:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn when_a_guard_denial_is_rendered_then_it_shows_no_reading_that_cannot_replace_a_blocked_read()
+    {
+        for (source, shown) in denials() {
+            let readings = readings_shown(&shown);
+            for reading in every_reading() {
+                if !replaces_a_blocked_read(reading) {
+                    assert!(
+                        !readings.contains(&reading),
+                        "{source} shows no {reading:?}"
+                    );
+                }
+            }
         }
     }
 }
