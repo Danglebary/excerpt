@@ -1,7 +1,3 @@
-//! What a fold makes of a transcript's lines. Each case writes the lines a transcript holds
-//! as Claude Code writes them, reads each through the parser, and asserts on the whole of
-//! the facts the fold finishes with, so a call counted or lost by mistake fails the case.
-
 use claude_code_transcript::record::{Line, read_line};
 use excerpt::guard::ReadSpan;
 use serde_json::{Value, json};
@@ -11,7 +7,7 @@ use super::{
     SearchFacts,
 };
 use crate::Full;
-use crate::search::{Pattern, Scope, Search};
+use crate::search::{Pattern, Program, Scope, Search};
 use crate::window::Window;
 
 const SESSION: &str = "9d5fe9d0-d389-44a2-a3ba-a29db8bbb544";
@@ -115,6 +111,7 @@ mod given_bash_calls {
                 reads: Vec::new(),
                 searches: vec![SearchCall {
                     search: Search {
+                        program: Program::Rg,
                         pattern: Pattern::Identifier,
                         scope: Scope::CodeFiles,
                     },
@@ -404,6 +401,7 @@ mod given_searches {
     fn found(next: Next) -> SearchCall {
         SearchCall {
             search: Search {
+                program: Program::Rg,
                 pattern: Pattern::Identifier,
                 scope: Scope::Tree,
             },
@@ -425,6 +423,8 @@ mod given_searches {
         let rows = [
             ("excerpt show plan src/plan.rs", Next::Show),
             ("just excerpt show plan", Next::Show),
+            ("excerpt uses plan", Next::Uses),
+            ("just excerpt uses plan src/", Next::Uses),
             ("excerpt outline src/plan.rs", Next::Outline),
             ("sed -n 5,9p a.rs", Next::ShellRead),
             ("grep -rn Fold src/", Next::Search),
@@ -435,6 +435,39 @@ mod given_searches {
             let searches = searches_followed_by("Bash", &bash(text));
             assert_eq!(searches, vec![found(next)], "{text}");
         }
+    }
+
+    #[test]
+    fn when_a_bash_call_runs_uses_and_show_then_the_next_is_uses() {
+        let rows = [
+            "excerpt uses plan && excerpt show plan src/plan.rs",
+            "excerpt show plan src/plan.rs; just excerpt uses plan",
+        ];
+        for text in rows {
+            let searches = searches_followed_by("Bash", &bash(text));
+            assert_eq!(searches, vec![found(Next::Uses)], "{text}");
+        }
+    }
+
+    #[test]
+    fn when_an_excerpt_uses_call_is_followed_then_it_is_kept_as_a_search_with_its_next() {
+        let facts = fold(&[
+            call("m1", INSIDE, "t1", "Bash", &bash("excerpt uses plan src/")),
+            result("t1", FOUND, false),
+            call("m2", INSIDE, "t2", "Bash", &bash("excerpt show plan")),
+        ]);
+
+        assert_eq!(
+            facts.searches,
+            vec![SearchCall {
+                search: Search {
+                    program: Program::Uses,
+                    pattern: Pattern::Identifier,
+                    scope: Scope::Tree,
+                },
+                next: Next::Show,
+            }]
+        );
     }
 
     #[test]
@@ -542,6 +575,7 @@ mod given_searches {
                 reads: Vec::new(),
                 searches: vec![SearchCall {
                     search: Search {
+                        program: Program::Rg,
                         pattern: Pattern::Identifier,
                         scope: Scope::CodeFiles,
                     },

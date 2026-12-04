@@ -1,9 +1,3 @@
-//! The binary end to end, against a transcript store written in a scratch home per case:
-//! what it prints to stdout and to stderr, and its exit code. The figures are tested in
-//! the library; these cases cover the wiring: finding the store beneath `HOME`, reading
-//! each transcript and its subagents', passing over a transcript last written before the
-//! window, and which stream each message lands on.
-
 use std::fs::{self, File};
 use std::time::{Duration, SystemTime};
 
@@ -125,6 +119,27 @@ fn store(scratch: &Scratch) {
                 &json!({ "command": "head -3 src/plan.rs" }),
             ),
             result("t2", "fn plan() {}", false),
+            call(
+                "m6",
+                "t6",
+                "Bash",
+                &json!({ "command": "excerpt uses plan src" }),
+            ),
+            result("t6", "src/plan.rs:1 plan", false),
+            call(
+                "m7",
+                "t7",
+                "Bash",
+                &json!({ "command": "excerpt uses plan && excerpt show plan" }),
+            ),
+            result("t7", "fn plan() {}", false),
+            call(
+                "m8",
+                "t8",
+                "Bash",
+                &json!({ "command": "excerpt show plan" }),
+            ),
+            result("t8", "fn plan() {}", false),
         ],
     );
     let subagent = format!("{FOLDER}/{SESSION}/subagents/agent-a1");
@@ -249,13 +264,16 @@ mod given_a_store {
         assert_eq!(code, 0, "{stderr}");
         assert_eq!(
             stdout,
-            "thread\tpattern\tscope\tsearches\n\
-             main\tidentifier\ttree\t1\n\
-             Explore\tidentifier\tother files\t1\n\
+            "thread\tprogram\tpattern\tscope\tsearches\n\
+             main\trg\tidentifier\ttree\t1\n\
+             main\texcerpt uses\tidentifier\ttree\t2\n\
+             Explore\trg\tidentifier\tother files\t1\n\
              \n\
-             pattern\tscope\tnext\tsearches\n\
-             identifier\ttree\tshell read\t1\n\
-             identifier\tother files\tRead whole\t1\n"
+             program\tpattern\tscope\tnext\tsearches\n\
+             rg\tidentifier\ttree\tshell read\t1\n\
+             rg\tidentifier\tother files\tRead whole\t1\n\
+             excerpt uses\tidentifier\ttree\texcerpt uses\t1\n\
+             excerpt uses\tidentifier\ttree\texcerpt show\t1\n"
         );
     }
 
