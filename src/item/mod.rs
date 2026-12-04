@@ -1,11 +1,5 @@
-//! The items in one file's text.
-//!
-//! An item is each declaration a reader would ask for by name, with the lines it spans and
-//! the items it sits in. Parsing is pure, so a file's outline is a function of its text and
-//! its language alone.
-
 use crate::language::Language;
-use tree_sitter::{Node, Parser};
+use tree_sitter::{Node, Parser, Tree};
 
 mod rust;
 mod typescript;
@@ -134,29 +128,97 @@ impl Kind {
     }
 }
 
-/// One declaration: its kind, its name qualified by the items it sits in, and its lines,
-/// which run from the first comment or attribute directly above it to its last line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteRange {
+    pub start: usize,
+    pub end: usize,
+}
+
+impl ByteRange {
+    /// # Panics
+    ///
+    /// When `end` is at or before `start`.
+    #[must_use]
+    pub fn new(start: usize, end: usize) -> Self {
+        assert!(start < end, "a byte range holds at least one byte");
+        Self { start, end }
+    }
+
+    fn of(node: Node<'_>) -> Self {
+        Self::new(node.start_byte(), node.end_byte())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameRange {
+    Identifier(ByteRange),
+    NoSingleIdentifier,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     kind: Kind,
     path: Vec<String>,
     lines: Lines,
+    bytes: ByteRange,
+    name_range: NameRange,
+}
+
+pub struct ItemFields {
+    pub kind: Kind,
+    pub path: Vec<String>,
+    pub lines: Lines,
+    pub bytes: ByteRange,
+    pub name_range: NameRange,
 }
 
 impl Item {
-    /// `path` is the item's name preceded by the names it sits in, outermost first.
-    ///
     /// # Panics
     ///
-    /// When `path` is empty or holds an empty name.
+    /// When `path` is empty or holds an empty name, or the name range reaches outside the
+    /// item's bytes.
     #[must_use]
-    pub fn new(kind: Kind, path: Vec<String>, lines: Lines) -> Self {
+    pub fn new(fields: ItemFields) -> Self {
+        let ItemFields {
+            kind,
+            path,
+            lines,
+            bytes,
+            name_range,
+        } = fields;
         assert!(!path.is_empty(), "an item has a name");
         assert!(
             path.iter().all(|segment| !segment.is_empty()),
             "no name in an item's path is empty"
         );
-        Self { kind, path, lines }
+        if let NameRange::Identifier(range) = name_range {
+            assert!(
+                bytes.start <= range.start,
+                "an item's name starts within its bytes"
+            );
+            assert!(
+                range.end <= bytes.end,
+                "an item's name ends within its bytes"
+            );
+        }
+        Self {
+            kind,
+            path,
+            lines,
+            bytes,
+            name_range,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn unspanned(kind: Kind, path: Vec<String>, lines: Lines) -> Self {
+        Self::new(ItemFields {
+            kind,
+            path,
+            lines,
+            bytes: ByteRange::new(0, 1),
+            name_range: NameRange::NoSingleIdentifier,
+        })
     }
 
     #[must_use]
@@ -172,6 +234,16 @@ impl Item {
     #[must_use]
     pub const fn lines(&self) -> Lines {
         self.lines
+    }
+
+    #[must_use]
+    pub const fn bytes(&self) -> ByteRange {
+        self.bytes
+    }
+
+    #[must_use]
+    pub const fn name_range(&self) -> NameRange {
+        self.name_range
     }
 
     /// How many items this one sits inside.
@@ -198,14 +270,27 @@ pub struct Outline {
     pub first_error_line: Option<usize>,
 }
 
-/// Parses `text` as `language` and lists its items.
-///
+pub struct Parsed {
+    pub tree: Tree,
+    pub outline: Outline,
+}
+
 /// # Panics
 ///
 /// When a compiled-in grammar is one this tree-sitter version cannot load, which the
 /// crate's tests would have caught.
 #[must_use]
 pub fn outline(language: Language, text: &str) -> Outline {
+    let parsed = parse(language, text);
+    parsed.outline
+}
+
+/// # Panics
+///
+/// When a compiled-in grammar is one this tree-sitter version cannot load, which the
+/// crate's tests would have caught.
+#[must_use]
+pub fn parse(language: Language, text: &str) -> Parsed {
     let mut parser = Parser::new();
     let grammar = language.grammar();
     let loaded = parser.set_language(&grammar);
@@ -222,10 +307,11 @@ pub fn outline(language: Language, text: &str) -> Outline {
         Language::TypeScript | Language::Tsx => collect(root, text, &typescript::GRAMMAR),
     };
     let first_error_line = first_error_line(root);
-    Outline {
+    let outline = Outline {
         items,
         first_error_line,
-    }
+    };
+    Parsed { tree, outline }
 }
 
 /// The items nested inside the one at `index`: those after it, up to the first that sits
@@ -253,49 +339,62 @@ pub fn members(items: &[Item], index: usize) -> &[Item] {
     nested
 }
 
-/// A declaration one language's classifier found at a node, which spans that node and the
-/// comments and attributes directly above it.
 struct Found<'tree> {
     kind: Kind,
     name: String,
-    /// The node holding the declarations nested in this one, and the name they are
-    /// qualified by, which for a trait impl is its type rather than its own name.
+    name_node: NameNode<'tree>,
     body: Option<(Node<'tree>, String)>,
 }
 
-/// What one language contributes to the walk every language shares.
-struct Grammar {
-    /// The declarations at a node, several where one statement declares several names.
-    classify: for<'tree> fn(Node<'tree>, &str) -> Vec<Found<'tree>>,
-    /// The kinds of node that belong to the declaration directly below them.
-    leading: &'static [&'static str],
+#[derive(Clone, Copy)]
+enum NameNode<'tree> {
+    Field(Node<'tree>),
+    Unnamed,
 }
 
-/// A node waiting to be classified: the first line it spans once the comments and
-/// attributes directly above it are added, and the names of the items it sits in.
+struct Grammar {
+    classify: for<'tree> fn(Node<'tree>, &str) -> Vec<Found<'tree>>,
+    leading: &'static [&'static str],
+    identifiers: &'static [&'static str],
+}
+
+#[derive(Clone, Copy)]
+struct Start {
+    line: usize,
+    byte: usize,
+}
+
 struct Pending<'tree> {
     node: Node<'tree>,
-    first_line: usize,
+    start: Start,
     scope: Vec<String>,
 }
 
-/// Every item under `root`, in document order. The walk keeps its own stack, so a deep
-/// file cannot exhaust the thread's, and it stops descending at `NESTING_DEPTH_MAX`.
 fn collect(root: Node<'_>, text: &str, grammar: &Grammar) -> Vec<Item> {
     let mut items = Vec::new();
     let mut pending: Vec<Pending<'_>> = Vec::new();
     push_children(&mut pending, root, &[], grammar.leading);
-    while let Some(Pending {
-        node,
-        first_line,
-        scope,
-    }) = pending.pop()
-    {
+    while let Some(Pending { node, start, scope }) = pending.pop() {
         for found in (grammar.classify)(node, text) {
-            let lines = Lines::new(first_line, last_line(node));
+            let lines = Lines::new(start.line, last_line(node));
+            let bytes = ByteRange::new(start.byte, node.end_byte());
+            let name_range = name_range(found.name_node, grammar.identifiers);
+            if let NameRange::Identifier(range) = name_range {
+                let identifier = text.get(range.start..range.end);
+                assert!(
+                    identifier == Some(found.name.as_str()),
+                    "a name range holds the item's name"
+                );
+            }
             let mut path = scope.clone();
             path.push(found.name);
-            items.push(Item::new(found.kind, path, lines));
+            items.push(Item::new(ItemFields {
+                kind: found.kind,
+                path,
+                lines,
+                bytes,
+                name_range,
+            }));
             if let Some((body, qualifier)) = found.body {
                 let mut inner = scope.clone();
                 inner.push(qualifier);
@@ -308,11 +407,23 @@ fn collect(root: Node<'_>, text: &str, grammar: &Grammar) -> Vec<Item> {
     items
 }
 
-/// The comments and attributes directly above the next sibling, which a declaration there
-/// spans: the first line of the run and the last line of its final node.
+fn name_range(name_node: NameNode<'_>, identifiers: &[&str]) -> NameRange {
+    let NameNode::Field(node) = name_node else {
+        return NameRange::NoSingleIdentifier;
+    };
+    if !identifiers.contains(&node.kind()) {
+        return NameRange::NoSingleIdentifier;
+    }
+    assert!(
+        node.child_count() == 0,
+        "an identifier is a leaf of the tree"
+    );
+    NameRange::Identifier(ByteRange::of(node))
+}
+
 #[derive(Clone, Copy)]
 struct LeadingRun {
-    first: usize,
+    first: Start,
     last: usize,
 }
 
@@ -337,10 +448,14 @@ fn push_children<'tree>(
     for child in node.children(&mut cursor) {
         let child_last_line = last_line(child);
         if child.is_named() {
-            let first_line = first_line_below(run, start_line(child));
+            let child_start = Start {
+                line: start_line(child),
+                byte: child.start_byte(),
+            };
+            let start = start_below(run, child_start);
             run = if leads(child, previous_last_line, leading) {
                 Some(LeadingRun {
-                    first: first_line,
+                    first: start,
                     last: child_last_line,
                 })
             } else {
@@ -348,7 +463,7 @@ fn push_children<'tree>(
             };
             pending.push(Pending {
                 node: child,
-                first_line,
+                start,
                 scope: scope.to_vec(),
             });
         }
@@ -360,21 +475,26 @@ fn push_children<'tree>(
     pushed.reverse();
 }
 
-/// The first line a node starting on `starts_on` spans: the first line of the run directly
-/// above it where no blank line separates the two, and `starts_on` otherwise.
-fn first_line_below(run: Option<LeadingRun>, starts_on: usize) -> usize {
+fn start_below(run: Option<LeadingRun>, starts_on: Start) -> Start {
     let Some(run) = run else {
         return starts_on;
     };
     assert!(
-        run.first <= run.last,
+        run.first.line <= run.last,
         "a run ends at or after its first line"
     );
-    assert!(run.last <= starts_on, "siblings come in document order");
+    assert!(
+        run.last <= starts_on.line,
+        "siblings come in document order"
+    );
+    assert!(
+        run.first.byte < starts_on.byte,
+        "a run starts before the node below it"
+    );
     let Some(after) = run.last.checked_add(1) else {
         unreachable!("a line number is below usize::MAX");
     };
-    if after >= starts_on {
+    if after >= starts_on.line {
         run.first
     } else {
         starts_on

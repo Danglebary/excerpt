@@ -5,7 +5,7 @@ use crate::item::{Kind, Lines};
 
 fn item(kind: Kind, path: &[&str]) -> Item {
     let path = path.iter().map(|segment| (*segment).to_owned()).collect();
-    Item::new(kind, path, Lines::new(1, 1))
+    Item::unspanned(kind, path, Lines::new(1, 1))
 }
 
 fn query(text: &str) -> Query {

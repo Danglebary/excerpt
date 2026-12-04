@@ -1,14 +1,16 @@
-//! The declarations of TypeScript and TSX: statements at a module's top level and in a
-//! namespace, and the methods of a class. An exported declaration spans its `export`
-//! keyword and the decorators before it, which the export statement holds.
-
 use tree_sitter::Node;
 
-use super::{Found, Grammar, Kind, field_text, node_text};
+use super::{Found, Grammar, Kind, NameNode, field_text, node_text};
 
 pub(super) const GRAMMAR: Grammar = Grammar {
     classify,
     leading: &["comment", "decorator"],
+    identifiers: &[
+        "identifier",
+        "type_identifier",
+        "property_identifier",
+        "private_property_identifier",
+    ],
 };
 
 /// The name an anonymous default export is asked for by.
@@ -46,41 +48,53 @@ fn classify<'tree>(node: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
     }
 }
 
-/// A declaration named by its `name` field.
 fn named<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
-    let Some(name) = field_text(declaration, "name", text) else {
+    let Some(name_node) = declaration.child_by_field_name("name") else {
         return Vec::new();
     };
     vec![Found {
         kind,
-        name,
+        name: node_text(name_node, text).to_owned(),
+        name_node: NameNode::Field(name_node),
         body: None,
     }]
 }
 
-/// A default export's function or class, named `default` when it carries no name.
 fn anonymous<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
-    let name =
-        field_text(declaration, "name", text).unwrap_or_else(|| DEFAULT_EXPORT_NAME.to_owned());
-    let body = declaration
-        .child_by_field_name("body")
-        .map(|body| (body, name.clone()));
-    vec![Found { kind, name, body }]
-}
-
-/// A class or namespace, whose body's declarations are qualified by its name.
-fn container<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
-    let Some(name) = field_text(declaration, "name", text) else {
-        return Vec::new();
+    let (name, name_node) = match declaration.child_by_field_name("name") {
+        Some(name_node) => (
+            node_text(name_node, text).to_owned(),
+            NameNode::Field(name_node),
+        ),
+        None => (DEFAULT_EXPORT_NAME.to_owned(), NameNode::Unnamed),
     };
     let body = declaration
         .child_by_field_name("body")
         .map(|body| (body, name.clone()));
-    vec![Found { kind, name, body }]
+    vec![Found {
+        kind,
+        name,
+        name_node,
+        body,
+    }]
 }
 
-/// One item per name a `const`, `let`, or `var` statement declares, each spanning the
-/// whole statement; a destructuring pattern declares no single name and is left out.
+fn container<'tree>(kind: Kind, declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
+    let Some(name_node) = declaration.child_by_field_name("name") else {
+        return Vec::new();
+    };
+    let name = node_text(name_node, text).to_owned();
+    let body = declaration
+        .child_by_field_name("body")
+        .map(|body| (body, name.clone()));
+    vec![Found {
+        kind,
+        name,
+        name_node: NameNode::Field(name_node),
+        body,
+    }]
+}
+
 fn declarators<'tree>(declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
     let keyword = field_text(declaration, "kind", text).unwrap_or_else(|| "var".to_owned());
     let Some(kind) = Kind::of_keyword(&keyword) else {
@@ -101,6 +115,7 @@ fn declarators<'tree>(declaration: Node<'tree>, text: &str) -> Vec<Found<'tree>>
         found.push(Found {
             kind,
             name: node_text(name_node, text).to_owned(),
+            name_node: NameNode::Field(name_node),
             body: None,
         });
     }

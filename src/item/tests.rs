@@ -1,8 +1,3 @@
-//! The items found in a file's text, per language. Each case parses a small source and
-//! compares every item it finds, in document order, as one row of its lines, kind, and
-//! qualified name, so a case states the whole outline it expects and an item found or
-//! lost by mistake fails it.
-
 use super::*;
 
 fn rows(language: Language, text: &str) -> Vec<String> {
@@ -22,11 +17,77 @@ fn rows(language: Language, text: &str) -> Vec<String> {
         .collect()
 }
 
+fn spans(language: Language, text: &str) -> Vec<String> {
+    let found = outline(language, text);
+    found
+        .items
+        .iter()
+        .map(|item| {
+            let name_range = match item.name_range {
+                NameRange::Identifier(range) => format!("{}..{}", range.start, range.end),
+                NameRange::NoSingleIdentifier => "absent".to_owned(),
+            };
+            format!(
+                "{}..{} {} {}",
+                item.bytes.start,
+                item.bytes.end,
+                item.qualified_name(language),
+                name_range
+            )
+        })
+        .collect()
+}
+
 mod given_rust {
     use super::*;
 
     fn rust(text: &str) -> Vec<String> {
         rows(Language::Rust, text)
+    }
+
+    #[test]
+    fn when_spanned_then_a_function_spans_from_its_doc_comment_and_its_name_is_its_identifier() {
+        let text = "\
+/// Adds.
+#[must_use]
+pub fn add(a: u8, b: u8) -> u8 {
+    a + b
+}
+";
+        assert_eq!(spans(Language::Rust, text), ["0..66 add 29..32"]);
+    }
+
+    #[test]
+    fn when_spanned_then_two_items_on_one_line_each_span_their_own_bytes() {
+        let text = "struct A; struct B;\n";
+        assert_eq!(
+            spans(Language::Rust, text),
+            ["0..9 A 7..8", "10..19 B 17..18"]
+        );
+    }
+
+    #[test]
+    fn when_spanned_then_an_impl_has_no_name_range_and_its_method_has_one() {
+        let text = "\
+impl Cursor {
+    /// Makes one.
+    fn new() -> Self {
+        Self
+    }
+}
+";
+        assert_eq!(
+            spans(Language::Rust, text),
+            ["0..76 Cursor absent", "18..74 Cursor::new 40..43"]
+        );
+    }
+
+    #[test]
+    fn when_parsed_then_the_tree_spans_the_text_and_the_outline_is_outlines() {
+        let text = "struct A;\nfn b() {}\n";
+        let parsed = parse(Language::Rust, text);
+        assert_eq!(parsed.tree.root_node().end_byte(), text.len());
+        assert_eq!(parsed.outline, outline(Language::Rust, text));
     }
 
     #[test]
@@ -249,6 +310,44 @@ mod given_typescript {
 
     fn typescript(text: &str) -> Vec<String> {
         rows(Language::TypeScript, text)
+    }
+
+    #[test]
+    fn when_spanned_then_an_anonymous_default_export_has_no_name_range() {
+        let text = "export default function () {}\n";
+        assert_eq!(spans(Language::TypeScript, text), ["0..29 default absent"]);
+    }
+
+    #[test]
+    fn when_spanned_then_a_dotted_namespace_has_no_name_range() {
+        let text = "namespace A.B {}\n";
+        assert_eq!(spans(Language::TypeScript, text), ["0..16 A.B absent"]);
+    }
+
+    #[test]
+    fn when_spanned_then_a_module_named_by_a_string_has_no_name_range() {
+        let text = "module \"x\" {}\n";
+        assert_eq!(spans(Language::TypeScript, text), ["0..13 \"x\" absent"]);
+    }
+
+    #[test]
+    fn when_spanned_then_computed_string_and_number_methods_have_no_name_range() {
+        let text = "\
+class C {
+  [Symbol.iterator]() {}
+  \"quoted\"() {}
+  1() {}
+}
+";
+        assert_eq!(
+            spans(Language::TypeScript, text),
+            [
+                "0..61 C 6..7",
+                "12..34 C.[Symbol.iterator] absent",
+                "37..50 C.\"quoted\" absent",
+                "53..59 C.1 absent",
+            ]
+        );
     }
 
     #[test]

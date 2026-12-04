@@ -115,7 +115,7 @@ mod given_an_item {
     use crate::item::{Item, Kind, Lines};
 
     fn spanning(count: usize) -> Item {
-        Item::new(Kind::Fn, vec!["long".to_owned()], Lines::new(1, count))
+        Item::unspanned(Kind::Fn, vec!["long".to_owned()], Lines::new(1, count))
     }
 
     #[test]
