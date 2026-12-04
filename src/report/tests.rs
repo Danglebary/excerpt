@@ -6,7 +6,7 @@ use crate::item::{Item, Kind, Lines};
 
 fn item(kind: Kind, path: &[&str], first: usize, last: usize) -> Item {
     let path = path.iter().map(|segment| (*segment).to_owned()).collect();
-    Item::new(kind, path, Lines::new(first, last))
+    Item::unspanned(kind, path, Lines::new(first, last))
 }
 
 fn outlined(items: Vec<Item>, first_error_line: Option<usize>) -> Outline {
