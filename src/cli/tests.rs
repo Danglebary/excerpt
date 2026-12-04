@@ -1,6 +1,3 @@
-//! The command line's grammar, each case an argument list and the command or fault it
-//! parses to.
-
 use super::*;
 
 fn parsed(words: &[&str]) -> Result<Command, UsageFault> {
@@ -97,6 +94,112 @@ mod given_show {
     }
 }
 
+mod given_a_place {
+    use super::*;
+
+    fn place(path: &str, line: usize) -> Command {
+        Command::ShowPlace(Place {
+            path: path.to_owned(),
+            line,
+        })
+    }
+
+    fn name(name: &str) -> Command {
+        Command::Show {
+            name: name.to_owned(),
+            all: false,
+            paths: owned(&["."]),
+        }
+    }
+
+    #[test]
+    fn when_parsed_as_a_path_and_a_line_then_that_line_is_shown() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:6"]),
+            Ok(place("src/plan.rs", 6))
+        );
+    }
+
+    #[test]
+    fn when_parsed_with_a_column_then_the_column_is_ignored() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:6:9"]),
+            Ok(place("src/plan.rs", 6))
+        );
+    }
+
+    #[test]
+    fn when_parsed_as_a_line_range_then_its_first_line_is_shown() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:5-7"]),
+            Ok(place("src/plan.rs", 5))
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_colons_in_its_path_then_the_last_ones_split_off_the_line() {
+        assert_eq!(
+            parsed(&["show", "notes:1/plan.rs:6"]),
+            Ok(place("notes:1/plan.rs", 6))
+        );
+        assert_eq!(
+            parsed(&["show", "notes:1/plan.rs:6:9"]),
+            Ok(place("notes:1/plan.rs", 6))
+        );
+    }
+
+    #[test]
+    fn when_parsed_with_a_tail_other_than_digits_then_the_word_is_a_name() {
+        let words = [
+            "Cursor::new",
+            "plan.rs:",
+            "plan.rs:six",
+            "plan.rs:5-",
+            "plan.rs:-7",
+            "plan.rs:5-7-9",
+            "plan.rs:+6",
+            ":6",
+        ];
+        for word in words {
+            assert_eq!(parsed(&["show", word]), Ok(name(word)), "{word}");
+        }
+    }
+
+    #[test]
+    fn when_parsed_with_a_path_after_it_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:6", "src"]),
+            Err(UsageFault::PlaceAndPath("src".to_owned()))
+        );
+    }
+
+    #[test]
+    fn when_parsed_with_all_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["show", "--all", "src/plan.rs:6"]),
+            Err(UsageFault::PlaceAndAll)
+        );
+    }
+
+    #[test]
+    fn when_parsed_naming_line_0_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:0"]),
+            Err(UsageFault::PlaceLine("src/plan.rs:0".to_owned()))
+        );
+    }
+
+    #[test]
+    fn when_parsed_naming_a_line_past_any_count_then_it_is_refused() {
+        let word = "src/plan.rs:99999999999999999999999";
+
+        assert_eq!(
+            parsed(&["show", word]),
+            Err(UsageFault::PlaceLine(word.to_owned()))
+        );
+    }
+}
+
 mod given_no_subcommand {
     use super::*;
 
@@ -152,6 +255,102 @@ mod given_brief {
         assert_eq!(
             parsed(&["brief", "Explore"]),
             Err(UsageFault::BriefArgument("Explore".to_owned()))
+        );
+    }
+}
+
+mod given_uses {
+    use super::*;
+
+    fn uses(name: &str, after: Option<(&str, usize)>, paths: &[&str]) -> Command {
+        Command::Uses {
+            name: name.to_owned(),
+            after: after.map(|(path, line)| Place {
+                path: path.to_owned(),
+                line,
+            }),
+            paths: owned(paths),
+        }
+    }
+
+    #[test]
+    fn when_parsed_holding_a_name_and_paths_then_its_uses_are_found_under_them() {
+        assert_eq!(
+            parsed(&["uses", "Fold::new", "src", "tests"]),
+            Ok(uses("Fold::new", None, &["src", "tests"]))
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_no_path_then_the_working_directory_is_searched() {
+        assert_eq!(parsed(&["uses", "plan"]), Ok(uses("plan", None, &["."])));
+    }
+
+    #[test]
+    fn when_parsed_holding_after_anywhere_then_the_call_resumes_after_its_place() {
+        let expected = Ok(uses("plan", Some(("src/a.rs", 12)), &["src"]));
+        assert_eq!(
+            parsed(&["uses", "--after", "src/a.rs:12", "plan", "src"]),
+            expected
+        );
+        assert_eq!(
+            parsed(&["uses", "plan", "src", "--after", "src/a.rs:12"]),
+            expected
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_colons_in_the_after_path_then_the_last_one_splits_off_the_line() {
+        assert_eq!(
+            parsed(&["uses", "plan", "--after", "a:b.rs:3"]),
+            Ok(uses("plan", Some(("a:b.rs", 3)), &["."]))
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_no_name_then_it_is_refused() {
+        assert_eq!(parsed(&["uses"]), Err(UsageFault::MissingUsesName));
+    }
+
+    #[test]
+    fn when_parsed_holding_after_with_no_value_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["uses", "plan", "--after"]),
+            Err(UsageFault::AfterValueMissing)
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_a_malformed_after_value_then_it_is_refused_naming_it() {
+        for value in [
+            "src/a.rs",
+            "src/a.rs:",
+            ":12",
+            "src/a.rs:0",
+            "src/a.rs:x1",
+            "src/a.rs:99999999999999999999999",
+        ] {
+            assert_eq!(
+                parsed(&["uses", "plan", "--after", value]),
+                Err(UsageFault::AfterValueMalformed(value.to_owned())),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_parsed_holding_after_twice_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["uses", "plan", "--after", "a.rs:1", "--after", "a.rs:2"]),
+            Err(UsageFault::AfterRepeated)
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_an_unknown_flag_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["uses", "--all", "plan"]),
+            Err(UsageFault::UnknownFlag("--all".to_owned()))
         );
     }
 }

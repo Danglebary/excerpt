@@ -3,20 +3,30 @@ use std::collections::BTreeMap;
 use claude_code_transcript::store::Thread;
 
 use crate::facts::{Facts, Next};
-use crate::search::{Pattern, Scope};
+use crate::search::{Pattern, Program, Scope};
 use crate::tally::{GROUPS_MAX, Group};
 use crate::{Full, one_more, sum};
 
-const THREAD_HEADER: &str = "thread\tpattern\tscope\tsearches\n";
-const NEXT_HEADER: &str = "pattern\tscope\tnext\tsearches\n";
+const THREAD_HEADER: &str = "thread\tprogram\tpattern\tscope\tsearches\n";
+const NEXT_HEADER: &str = "program\tpattern\tscope\tnext\tsearches\n";
 
-type KindCounts = BTreeMap<(Pattern, Scope), usize>;
+type KindCounts = BTreeMap<(Program, Pattern, Scope), usize>;
 type ThreadCounts = BTreeMap<Group, KindCounts>;
 
 #[derive(Debug, Default)]
 pub struct Searches {
     by_thread: ThreadCounts,
-    by_next: BTreeMap<(Pattern, Scope, Next), usize>,
+    by_next: BTreeMap<(Program, Pattern, Scope, Next), usize>,
+}
+
+impl Program {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Rg => "rg",
+            Self::Grep => "grep",
+            Self::Uses => "excerpt uses",
+        }
+    }
 }
 
 impl Pattern {
@@ -44,6 +54,7 @@ impl Scope {
 impl Next {
     const fn name(self) -> &'static str {
         match self {
+            Self::Uses => "excerpt uses",
             Self::Show => "excerpt show",
             Self::Outline => "excerpt outline",
             Self::ShellRead => "shell read",
@@ -78,11 +89,15 @@ impl Searches {
         let group = Group::of(thread);
         let thread_counts = counts_of(&mut self.by_thread, group)?;
         for call in &facts.searches {
+            let program = call.search.program;
             let pattern = call.search.pattern;
             let scope = call.search.scope;
-            let in_thread = thread_counts.entry((pattern, scope)).or_default();
+            let in_thread = thread_counts.entry((program, pattern, scope)).or_default();
             *in_thread = one_more(*in_thread);
-            let after = self.by_next.entry((pattern, scope, call.next)).or_default();
+            let after = self
+                .by_next
+                .entry((program, pattern, scope, call.next))
+                .or_default();
             *after = one_more(*after);
         }
         assert!(
@@ -105,11 +120,12 @@ impl Searches {
     pub fn tables(&self) -> String {
         let mut tables = String::from(THREAD_HEADER);
         for (group, counts) in &self.by_thread {
-            for ((pattern, scope), searches) in counts {
+            for ((program, pattern, scope), searches) in counts {
                 assert!(*searches > 0, "a row counts a search");
                 let row = format!(
-                    "{}\t{}\t{}\t{searches}\n",
+                    "{}\t{}\t{}\t{}\t{searches}\n",
                     group.name(),
+                    program.name(),
                     pattern.name(),
                     scope.name()
                 );
@@ -118,10 +134,11 @@ impl Searches {
         }
         tables.push('\n');
         tables.push_str(NEXT_HEADER);
-        for ((pattern, scope, next), searches) in &self.by_next {
+        for ((program, pattern, scope, next), searches) in &self.by_next {
             assert!(*searches > 0, "a row counts a search");
             let row = format!(
-                "{}\t{}\t{}\t{searches}\n",
+                "{}\t{}\t{}\t{}\t{searches}\n",
+                program.name(),
                 pattern.name(),
                 scope.name(),
                 next.name()

@@ -1,11 +1,11 @@
 [package]
 name = "excerpt"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 # The least compiler the crate is built with, the stable release `rust-toolchain.toml`
 # pins rather than the floor a dependency declares.
 rust-version = "1.99"
-description = "Prints a source file's outline, or one of its items whole by name, so a reader never guesses a line range"
+description = "Prints a source file's outline, one of its items whole by name or by line, or the lines that use a name beneath their items, so a reader never guesses a line range"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Danglebary/excerpt"
 
@@ -30,6 +30,7 @@ tree-sitter-typescript = "0.23.2"
 tree-sitter-bash = "0.25.1"
 # The hook input `guard` reads is JSON on stdin.
 serde_json = "1.0.152"
+unicode-ident = "1.0.26"
 
 # On musl, the allocator for every allocation, tree-sitter's C ones included: the
 # `override` feature defines `malloc` and the functions beside it, which the linker

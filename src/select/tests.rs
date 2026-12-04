@@ -1,6 +1,3 @@
-//! Which of the items answering a name `show` keeps and prints, each case the answering
-//! items of the files read and whether `--all` was passed.
-
 use super::*;
 
 fn matches(count: usize) -> Vec<Match> {
@@ -115,7 +112,7 @@ mod given_an_item {
     use crate::item::{Item, Kind, Lines};
 
     fn spanning(count: usize) -> Item {
-        Item::new(Kind::Fn, vec!["long".to_owned()], Lines::new(1, count))
+        Item::unspanned(Kind::Fn, vec!["long".to_owned()], Lines::new(1, count))
     }
 
     #[test]
@@ -126,5 +123,171 @@ mod given_an_item {
     #[test]
     fn when_it_spans_more_lines_than_a_show_prints_then_it_is_not() {
         assert!(!printable(&spanning(ITEM_LINES_MAX + 1)));
+    }
+}
+
+mod given_a_line {
+    use super::*;
+    use crate::item::outline;
+    use crate::language::Language;
+    use std::fmt::Write as _;
+
+    fn holding_in(text: &str, line: usize) -> Holding {
+        let items = outline(Language::Rust, text).items;
+        holding(&items, line)
+    }
+
+    const PLAN: &str = "\
+#[derive(Debug)]
+pub struct Plan;
+
+impl Plan {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self) {}
+}
+";
+
+    #[test]
+    fn when_a_method_s_body_holds_it_then_the_method_is_innermost() {
+        assert_eq!(holding_in(PLAN, 6), Holding::Innermost(2));
+    }
+
+    #[test]
+    fn when_an_item_s_attribute_holds_it_then_the_item_is_innermost() {
+        assert_eq!(holding_in(PLAN, 1), Holding::Innermost(0));
+    }
+
+    #[test]
+    fn when_a_container_holds_it_between_its_members_then_the_container_is_innermost() {
+        assert_eq!(holding_in(PLAN, 8), Holding::Innermost(1));
+    }
+
+    #[test]
+    fn when_no_item_holds_it_then_it_is_unheld() {
+        assert_eq!(
+            holding_in("use std::fs;\n\nfn a() {}\n", 1),
+            Holding::Unheld
+        );
+    }
+
+    #[test]
+    fn when_a_one_line_impl_holds_it_then_its_method_is_innermost() {
+        assert_eq!(
+            holding_in("impl A { fn new() {} }\n", 1),
+            Holding::Innermost(1)
+        );
+    }
+
+    #[test]
+    fn when_items_side_by_side_hold_it_then_each_is_listed() {
+        assert_eq!(
+            holding_in("struct A; struct B;\n", 1),
+            Holding::SideBySide {
+                items: vec![0, 1],
+                count: 2
+            }
+        );
+    }
+
+    #[test]
+    fn when_members_side_by_side_hold_it_then_each_is_listed_without_their_container() {
+        assert_eq!(
+            holding_in("impl A { fn a() {} fn b() {} }\n", 1),
+            Holding::SideBySide {
+                items: vec![1, 2],
+                count: 2
+            }
+        );
+    }
+
+    #[test]
+    fn when_more_items_side_by_side_hold_it_than_are_kept_then_the_rest_are_counted() {
+        let count = KEPT_MATCHES_MAX + 5;
+        let mut text = String::new();
+        for index in 0..count {
+            write!(text, "struct S{index}; ").unwrap();
+        }
+
+        assert_eq!(
+            holding_in(&text, 1),
+            Holding::SideBySide {
+                items: (0..KEPT_MATCHES_MAX).collect(),
+                count
+            }
+        );
+    }
+}
+
+mod given_a_line_of_a_file {
+    use super::*;
+    use crate::item::outline;
+    use crate::language::Language;
+
+    fn at(text: &str, line: usize) -> AtLine {
+        let items = outline(Language::Rust, text).items;
+        let query = LineQuery {
+            items: &items,
+            text,
+            line,
+        };
+        at_line(&query)
+    }
+
+    const PLAN: &str = "\
+#[derive(Debug)]
+pub struct Plan;
+
+impl Plan {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self) {}
+}
+";
+
+    #[test]
+    fn when_it_is_past_the_last_line_then_the_line_count_is_named() {
+        assert_eq!(at(PLAN, 11), AtLine::PastEnd { line_count: 10 });
+    }
+
+    #[test]
+    fn when_it_is_the_last_line_then_the_item_holding_it_is_printable() {
+        assert_eq!(at(PLAN, 10), AtLine::Printable(1));
+    }
+
+    #[test]
+    fn when_a_short_item_holds_it_then_the_item_is_printable() {
+        assert_eq!(at(PLAN, 6), AtLine::Printable(2));
+    }
+
+    #[test]
+    fn when_an_item_longer_than_a_show_prints_holds_it_then_it_is_too_long() {
+        let mut text = String::from("fn long() {\n");
+        for _ in 0..ITEM_LINES_MAX {
+            text.push_str("    step();\n");
+        }
+        text.push_str("}\n");
+
+        assert_eq!(at(&text, 2), AtLine::TooLong(0));
+    }
+
+    #[test]
+    fn when_no_item_holds_it_then_it_is_unheld() {
+        assert_eq!(at("use std::fs;\n\nfn a() {}\n", 1), AtLine::Unheld);
+    }
+
+    #[test]
+    fn when_items_side_by_side_hold_it_then_each_is_listed() {
+        assert_eq!(
+            at("struct A; struct B;\n", 1),
+            AtLine::SideBySide {
+                items: vec![0, 1],
+                count: 2
+            }
+        );
     }
 }

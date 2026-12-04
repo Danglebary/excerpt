@@ -1,10 +1,19 @@
 use std::path::Path;
 
+use excerpt::cli::{Command, parse_arguments};
 use excerpt::guard::{SimpleCommand, StandardInput, simple_commands};
 use excerpt::item::Kind;
 use excerpt::language::Language;
+use excerpt::uses;
 
 use crate::search_arguments::{SearchArguments, Searcher, read, searcher_of};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Program {
+    Rg,
+    Grep,
+    Uses,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Pattern {
@@ -24,11 +33,22 @@ pub enum Scope {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Search {
+    pub program: Program,
     pub pattern: Pattern,
     pub scope: Scope,
 }
 
-const SEARCHER_WORDS: [&str; 2] = ["rg", "grep"];
+struct Searched {
+    program: Program,
+    patterns: Vec<Option<String>>,
+    paths: Vec<Option<String>>,
+}
+
+pub const USES_SUBCOMMAND: &str = "uses";
+const SEARCH_WORDS: [&str; 3] = ["rg", "grep", USES_SUBCOMMAND];
+const EXCERPT_PROGRAM: &str = "excerpt";
+const EXCERPT_WORDS: usize = 2;
+const EXPANSION_PLACEHOLDER: &str = "\0:1";
 const CURRENT_DIRECTORY: &str = ".";
 const PARENT_DIRECTORY: &str = "..";
 const PATH_SEPARATOR: char = '/';
@@ -53,30 +73,138 @@ const JOINED_IDENTIFIERS_MIN: usize = 2;
 /// excerpt's tests would have caught.
 #[must_use]
 pub fn search_of(command: &str) -> Option<Search> {
-    let names_searcher = SEARCHER_WORDS.iter().any(|word| command.contains(word));
+    let names_searcher = SEARCH_WORDS.iter().any(|word| command.contains(word));
     if names_searcher {
         let commands = simple_commands(command);
-        let arguments = commands.iter().find_map(files_searched)?;
-        let pattern = pattern_of(&arguments.patterns);
-        let scope = scope_of(&arguments.paths);
-        if arguments.patterns.is_empty() {
+        let searched = commands.iter().find_map(searched_by)?;
+        let pattern = pattern_of(&searched.patterns);
+        let scope = scope_of(&searched.paths);
+        if searched.patterns.is_empty() {
             assert_eq!(
                 pattern,
                 Pattern::Other,
                 "a search naming no pattern is other"
             );
         }
-        if arguments.paths.is_empty() {
+        if searched.paths.is_empty() {
             assert_eq!(scope, Scope::Tree, "a search naming no path reads the tree");
         }
-        Some(Search { pattern, scope })
+        if searched.program == Program::Uses {
+            assert_eq!(searched.patterns.len(), 1, "a uses call names one name");
+        }
+        Some(Search {
+            program: searched.program,
+            pattern,
+            scope,
+        })
     } else {
         None
     }
 }
 
-fn files_searched(simple: &SimpleCommand) -> Option<SearchArguments> {
-    let searcher = searcher_of(&simple.program)?;
+/// # Panics
+///
+/// When the subcommand's position falls outside the command's arguments, which finding it
+/// among them rules out.
+#[must_use]
+pub fn excerpt_arguments<'simple>(
+    simple: &'simple SimpleCommand,
+    subcommand: &str,
+) -> Option<&'simple [Option<String>]> {
+    let end = subcommand_end(simple, subcommand)?;
+    assert!(end >= 1, "the subcommand is an argument");
+    let Some(words) = simple.arguments.get(end..) else {
+        unreachable!("the subcommand is one of the arguments")
+    };
+    assert!(
+        words.len() < simple.arguments.len(),
+        "the words follow the subcommand"
+    );
+    Some(words)
+}
+
+fn subcommand_end(simple: &SimpleCommand, subcommand: &str) -> Option<usize> {
+    if simple.program == EXCERPT_PROGRAM {
+        let first = simple.arguments.first().and_then(Option::as_deref);
+        if first == Some(subcommand) {
+            return Some(1);
+        }
+    }
+    let pair_start = simple
+        .arguments
+        .windows(EXCERPT_WORDS)
+        .position(|pair| names_subcommand(pair, subcommand))?;
+    let Some(end) = pair_start.checked_add(EXCERPT_WORDS) else {
+        unreachable!("a pair found ends within the arguments")
+    };
+    Some(end)
+}
+
+fn names_subcommand(pair: &[Option<String>], subcommand: &str) -> bool {
+    match pair {
+        [Some(program), Some(word)] if program == EXCERPT_PROGRAM => word == subcommand,
+        _ => false,
+    }
+}
+
+fn searched_by(simple: &SimpleCommand) -> Option<Searched> {
+    let Some(searcher) = searcher_of(&simple.program) else {
+        let words = excerpt_arguments(simple, USES_SUBCOMMAND)?;
+        return uses_searched(words);
+    };
+    let arguments = files_searched(searcher, simple)?;
+    let program = match searcher {
+        Searcher::Rg => Program::Rg,
+        Searcher::Grep => Program::Grep,
+    };
+    Some(Searched {
+        program,
+        patterns: arguments.patterns,
+        paths: arguments.paths,
+    })
+}
+
+fn uses_searched(words: &[Option<String>]) -> Option<Searched> {
+    let mut arguments = vec![USES_SUBCOMMAND.to_owned()];
+    for word in words {
+        let argument = word
+            .clone()
+            .unwrap_or_else(|| EXPANSION_PLACEHOLDER.to_owned());
+        arguments.push(argument);
+    }
+    assert!(
+        arguments.len() > words.len(),
+        "the subcommand leads the words"
+    );
+    let (name, paths) = match parse_arguments(&arguments) {
+        Ok(Command::Uses { name, paths, .. }) => (name, paths),
+        Ok(other) => unreachable!("a call opening with uses parses as uses: {other:?}"),
+        Err(_) => return None,
+    };
+    let pattern = expanded(name);
+    if let Some(text) = pattern.as_deref() {
+        if uses::parse(text).is_err() {
+            return None;
+        }
+    }
+    let named: Vec<Option<String>> = paths.into_iter().map(expanded).collect();
+    assert!(!named.is_empty(), "a uses call walks at least one path");
+    Some(Searched {
+        program: Program::Uses,
+        patterns: vec![pattern],
+        paths: named,
+    })
+}
+
+fn expanded(argument: String) -> Option<String> {
+    if argument == EXPANSION_PLACEHOLDER {
+        None
+    } else {
+        Some(argument)
+    }
+}
+
+fn files_searched(searcher: Searcher, simple: &SimpleCommand) -> Option<SearchArguments> {
     let arguments = read(searcher, &simple.arguments)?;
     assert!(
         arguments.paths.len() <= simple.arguments.len(),
