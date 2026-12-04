@@ -1,7 +1,5 @@
-//! Every message excerpt prints, built from values a test constructs. These cases read
-//! the rendered text, since a message is what this module produces.
-
 use super::*;
+use crate::cli::Place;
 use crate::item::{Item, Kind, Lines};
 
 fn item(kind: Kind, path: &[&str], first: usize, last: usize) -> Item {
@@ -321,6 +319,79 @@ mod given_refusals {
     }
 }
 
+mod given_place_refusals {
+    use super::*;
+
+    fn place(line: usize) -> Place {
+        Place {
+            path: "src/lib.rs".to_owned(),
+            line,
+        }
+    }
+
+    #[test]
+    fn when_no_item_holds_the_line_then_the_outline_is_offered() {
+        assert_eq!(
+            unheld(&place(3)),
+            "excerpt: no item holds line 3 of src/lib.rs; `excerpt outline src/lib.rs` lists the items there\n"
+        );
+    }
+
+    #[test]
+    fn when_the_line_is_past_the_file_s_end_then_the_file_s_line_count_is_named() {
+        assert_eq!(
+            past_end(&place(12), 10),
+            "excerpt: line 12 is past the end of src/lib.rs, which holds 10 lines\n"
+        );
+    }
+
+    #[test]
+    fn when_items_side_by_side_hold_the_line_then_each_is_listed() {
+        let headers = [
+            "src/lib.rs:3-3 struct A".to_owned(),
+            "src/lib.rs:3-3 struct B".to_owned(),
+        ];
+        let refusal = SideBySide {
+            place: &place(3),
+            headers: &headers,
+            count: 2,
+        };
+
+        assert_eq!(
+            side_by_side(&refusal),
+            "excerpt: 2 items side by side hold line 3 of src/lib.rs; name one by its kind or a qualified name:\n  src/lib.rs:3-3 struct A\n  src/lib.rs:3-3 struct B\n"
+        );
+    }
+
+    #[test]
+    fn when_more_items_side_by_side_hold_the_line_than_are_listed_then_the_rest_are_counted() {
+        let headers: Vec<String> = (0..LISTED_MATCHES_MAX)
+            .map(|index| format!("src/lib.rs:3-3 struct S{index}"))
+            .collect();
+        let refusal = SideBySide {
+            place: &place(3),
+            headers: &headers,
+            count: LISTED_MATCHES_MAX + 4,
+        };
+
+        let message = side_by_side(&refusal);
+
+        assert!(
+            message.starts_with("excerpt: 24 items side by side hold line 3 of src/lib.rs;"),
+            "{message}"
+        );
+        assert!(message.ends_with("  and 4 more\n"), "{message}");
+    }
+
+    #[test]
+    fn when_the_path_is_not_a_source_file_then_the_extensions_read_are_named() {
+        assert_eq!(
+            not_a_source_file("src"),
+            "excerpt: a place names a line of one .rs, .ts, .mts, .cts, or .tsx file, and src is not one\n"
+        );
+    }
+}
+
 mod given_a_guard_denial {
     use super::*;
     use crate::cli::{Command, parse_arguments};
@@ -450,6 +521,30 @@ mod given_a_usage_fault {
         assert_eq!(
             usage_fault(&UsageFault::BriefArgument("Explore".to_owned())),
             "excerpt: brief takes no arguments, and `Explore` is one\nRun `excerpt --help` for the grammar.\n"
+        );
+    }
+
+    #[test]
+    fn when_a_place_is_given_a_path_then_the_message_says_it_takes_none() {
+        assert_eq!(
+            usage_fault(&UsageFault::PlaceAndPath("src".to_owned())),
+            "excerpt: a place names its own file, so show takes no path after it, and `src` is one\nRun `excerpt --help` for the grammar.\n"
+        );
+    }
+
+    #[test]
+    fn when_a_place_is_given_all_then_the_message_says_it_names_one_item() {
+        assert_eq!(
+            usage_fault(&UsageFault::PlaceAndAll),
+            "excerpt: a place names one item, so show takes no --all with it\nRun `excerpt --help` for the grammar.\n"
+        );
+    }
+
+    #[test]
+    fn when_a_place_names_no_line_then_the_message_says_lines_count_from_1() {
+        assert_eq!(
+            usage_fault(&UsageFault::PlaceLine("src/lib.rs:0".to_owned())),
+            "excerpt: `src/lib.rs:0` names no line of a file; lines are numbered from 1\nRun `excerpt --help` for the grammar.\n"
         );
     }
 }

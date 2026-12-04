@@ -1,9 +1,6 @@
-//! Every message excerpt prints, rendered from the library's values. Pure, so each message
-//! is built from values a test constructs.
-
 use std::ops::ControlFlow;
 
-use crate::cli::UsageFault;
+use crate::cli::{Place, UsageFault};
 use crate::guard::{Denial, HookInputFault, Reader, SUBAGENT_READ_LINES_MAX};
 use crate::item::{Item, Outline};
 use crate::language::{EXTENSIONS, Language};
@@ -349,6 +346,59 @@ pub fn unsupported(path: &str) -> String {
 }
 
 #[must_use]
+pub fn unheld(place: &Place) -> String {
+    let Place { path, line } = place;
+    format!(
+        "excerpt: no item holds line {line} of {path}; `excerpt outline {path}` lists the items there\n"
+    )
+}
+
+/// # Panics
+///
+/// When the place's line is within `line_count`.
+#[must_use]
+pub fn past_end(place: &Place, line_count: usize) -> String {
+    let Place { path, line } = place;
+    assert!(
+        *line > line_count,
+        "a line past a file's end is beyond its line count"
+    );
+    format!("excerpt: line {line} is past the end of {path}, which holds {line_count} lines\n")
+}
+
+pub struct SideBySide<'refusal> {
+    pub place: &'refusal Place,
+    pub headers: &'refusal [String],
+    pub count: usize,
+}
+
+/// # Panics
+///
+/// When `count` is below two, or below the headers' count.
+#[must_use]
+pub fn side_by_side(refusal: &SideBySide<'_>) -> String {
+    let SideBySide {
+        place: Place { path, line },
+        headers,
+        count,
+    } = refusal;
+    assert!(*count >= 2, "items side by side are at least two");
+    let mut rendered = vec![format!(
+        "excerpt: {count} items side by side hold line {line} of {path}; name one by its kind or a qualified name:"
+    )];
+    rendered.extend(listed(headers, *count));
+    joined(&rendered)
+}
+
+#[must_use]
+pub fn not_a_source_file(path: &str) -> String {
+    format!(
+        "excerpt: a place names a line of one {} file, and {path} is not one\n",
+        extension_list()
+    )
+}
+
+#[must_use]
 pub fn no_sources(paths: &[String]) -> String {
     format!(
         "excerpt: no {} file under {}\n",
@@ -382,6 +432,17 @@ pub fn usage_fault(fault: &UsageFault) -> String {
         }
         UsageFault::UnknownFlag(flag) => format!("`{flag}` is not a flag excerpt takes"),
         UsageFault::MissingName => "show needs the name of the item to print".to_owned(),
+        UsageFault::PlaceAndPath(word) => {
+            format!(
+                "a place names its own file, so show takes no path after it, and `{word}` is one"
+            )
+        }
+        UsageFault::PlaceAndAll => {
+            "a place names one item, so show takes no --all with it".to_owned()
+        }
+        UsageFault::PlaceLine(word) => {
+            format!("`{word}` names no line of a file; lines are numbered from 1")
+        }
         UsageFault::GuardArgument(word) => {
             format!("guard takes no arguments, and `{word}` is one")
         }

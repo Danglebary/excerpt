@@ -1,6 +1,3 @@
-//! The command line's grammar, each case an argument list and the command or fault it
-//! parses to.
-
 use super::*;
 
 fn parsed(words: &[&str]) -> Result<Command, UsageFault> {
@@ -93,6 +90,112 @@ mod given_show {
         assert_eq!(
             parsed(&["show", "-n", "plan"]),
             Err(UsageFault::UnknownFlag("-n".to_owned()))
+        );
+    }
+}
+
+mod given_a_place {
+    use super::*;
+
+    fn place(path: &str, line: usize) -> Command {
+        Command::ShowPlace(Place {
+            path: path.to_owned(),
+            line,
+        })
+    }
+
+    fn name(name: &str) -> Command {
+        Command::Show {
+            name: name.to_owned(),
+            all: false,
+            paths: owned(&["."]),
+        }
+    }
+
+    #[test]
+    fn when_parsed_as_a_path_and_a_line_then_that_line_is_shown() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:6"]),
+            Ok(place("src/plan.rs", 6))
+        );
+    }
+
+    #[test]
+    fn when_parsed_with_a_column_then_the_column_is_ignored() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:6:9"]),
+            Ok(place("src/plan.rs", 6))
+        );
+    }
+
+    #[test]
+    fn when_parsed_as_a_line_range_then_its_first_line_is_shown() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:5-7"]),
+            Ok(place("src/plan.rs", 5))
+        );
+    }
+
+    #[test]
+    fn when_parsed_holding_colons_in_its_path_then_the_last_ones_split_off_the_line() {
+        assert_eq!(
+            parsed(&["show", "notes:1/plan.rs:6"]),
+            Ok(place("notes:1/plan.rs", 6))
+        );
+        assert_eq!(
+            parsed(&["show", "notes:1/plan.rs:6:9"]),
+            Ok(place("notes:1/plan.rs", 6))
+        );
+    }
+
+    #[test]
+    fn when_parsed_with_a_tail_other_than_digits_then_the_word_is_a_name() {
+        let words = [
+            "Cursor::new",
+            "plan.rs:",
+            "plan.rs:six",
+            "plan.rs:5-",
+            "plan.rs:-7",
+            "plan.rs:5-7-9",
+            "plan.rs:+6",
+            ":6",
+        ];
+        for word in words {
+            assert_eq!(parsed(&["show", word]), Ok(name(word)), "{word}");
+        }
+    }
+
+    #[test]
+    fn when_parsed_with_a_path_after_it_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:6", "src"]),
+            Err(UsageFault::PlaceAndPath("src".to_owned()))
+        );
+    }
+
+    #[test]
+    fn when_parsed_with_all_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["show", "--all", "src/plan.rs:6"]),
+            Err(UsageFault::PlaceAndAll)
+        );
+    }
+
+    #[test]
+    fn when_parsed_naming_line_0_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["show", "src/plan.rs:0"]),
+            Err(UsageFault::PlaceLine("src/plan.rs:0".to_owned()))
+        );
+    }
+
+    #[test]
+    fn when_parsed_naming_a_line_past_any_count_then_it_is_refused() {
+        let word = "src/plan.rs:99999999999999999999999";
+
+        assert_eq!(
+            parsed(&["show", word]),
+            Err(UsageFault::PlaceLine(word.to_owned()))
         );
     }
 }

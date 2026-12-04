@@ -472,6 +472,178 @@ mod given_show {
     }
 }
 
+mod given_show_by_place {
+    use super::*;
+
+    const NEW_PRINTED: &str = "src/plan.rs:5-7 fn Plan::new\n     5\t    pub fn new() -> Self {\n     6\t        Self\n     7\t    }\n";
+
+    #[test]
+    fn when_the_line_is_in_a_method_then_the_method_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src/plan.rs:6"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, NEW_PRINTED);
+    }
+
+    #[test]
+    fn when_the_place_carries_a_compiler_s_column_then_the_method_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src/plan.rs:6:9"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, NEW_PRINTED);
+    }
+
+    #[test]
+    fn when_the_place_is_a_header_s_line_range_then_the_item_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src/plan.rs:5-7"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, NEW_PRINTED);
+    }
+
+    #[test]
+    fn when_the_line_is_an_attribute_above_an_item_then_the_item_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("plan.rs", "#[derive(Debug)]\npub struct Plan;\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "plan.rs:1"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "plan.rs:1-2 struct Plan\n     1\t#[derive(Debug)]\n     2\tpub struct Plan;\n"
+        );
+    }
+
+    #[test]
+    fn when_the_line_is_in_a_one_line_impl_then_its_method_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("a.rs", "impl A { fn new() {} }\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "a.rs:1"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "a.rs:1-1 fn A::new\n     1\timpl A { fn new() {} }\n"
+        );
+    }
+
+    #[test]
+    fn when_the_line_is_a_use_then_no_item_holds_it_and_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("a.rs", "use std::fs;\n\nfn a() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "a.rs:1"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: no item holds line 1 of a.rs; `excerpt outline a.rs` lists the items there\n"
+        );
+    }
+
+    #[test]
+    fn when_the_line_is_past_the_file_s_end_then_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src/plan.rs:11"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: line 11 is past the end of src/plan.rs, which holds 10 lines\n"
+        );
+    }
+
+    #[test]
+    fn when_items_side_by_side_hold_the_line_then_each_is_listed_and_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("s.rs", "struct A; struct B;\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "s.rs:1"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: 2 items side by side hold line 1 of s.rs; name one by its kind or a qualified name:\n  s.rs:1-1 struct A\n  s.rs:1-1 struct B\n"
+        );
+    }
+
+    #[test]
+    fn when_the_item_holding_the_line_is_too_long_then_its_members_are_offered_and_it_exits_1() {
+        let scratch = Scratch::new();
+        let mut text = String::from("impl Huge {\n    fn first() {}\n");
+        text.push_str(&"\n".repeat(1_000));
+        text.push_str("    fn last() {}\n}\n");
+        scratch.write("huge.rs", &text);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "huge.rs:500"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert!(stderr.contains("spans 1004 lines"), "{stderr}");
+        assert!(
+            stderr.contains("  huge.rs:2-2 fn Huge::first\n"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn when_the_path_is_a_directory_then_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src:6"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: a place names a line of one .rs, .ts, .mts, .cts, or .tsx file, and src is not one\n"
+        );
+    }
+
+    #[test]
+    fn when_the_path_is_a_file_in_another_language_then_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("tool.py", "def run(): pass\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "tool.py:1"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: a place names a line of one .rs, .ts, .mts, .cts, or .tsx file, and tool.py is not one\n"
+        );
+    }
+
+    #[test]
+    fn when_the_path_does_not_exist_then_it_exits_3() {
+        let scratch = Scratch::new();
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "missing.rs:1"]);
+
+        assert_eq!(code, 3);
+        assert_eq!(stdout, "");
+        assert!(stderr.contains("could not read missing.rs"), "{stderr}");
+    }
+}
+
 mod given_paths_it_cannot_read {
     use super::*;
 
