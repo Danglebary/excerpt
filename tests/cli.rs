@@ -1,14 +1,11 @@
-//! The binary end to end, against real files in a scratch directory per case: what it
-//! prints to stdout and to stderr, and the exit code an agent's `&&` chain turns on. The
-//! pure rules are tested in the library; these cases cover the wiring: the walk, the
-//! reads, the bounds, and which stream each message lands on.
-
 use std::fmt::Write as _;
 use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
 
 use excerpt::parallel::{ATTEMPT_INPUT_BYTES_MAX, WORKERS_MAX};
-use excerpt::report::{LISTED_MATCHES_MAX, OUTLINE_ITEMS_MAX};
-use support::{Scratch, bash_call, lines, read_call, run, run_with_input};
+use excerpt::report::{LISTED_MATCHES_MAX, OUTLINE_ITEMS_MAX, USES_LINES_MAX};
+use excerpt::uses::USE_LINE_BYTES_MAX;
+use support::{Scratch, bash_call, lines, read_call, run, run_in_shell, run_with_input};
 
 #[cfg(test)]
 mod support {
@@ -52,6 +49,25 @@ mod support {
     pub fn run(scratch: &Scratch, arguments: &[&str]) -> (i32, String, String) {
         let output: Output = Command::new(env!("CARGO_BIN_EXE_excerpt"))
             .args(arguments)
+            .current_dir(&scratch.root)
+            .output()
+            .unwrap();
+        (
+            output.status.code().unwrap(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    pub fn run_in_shell(scratch: &Scratch, command_line: &str) -> (i32, String, String) {
+        let binary = PathBuf::from(env!("CARGO_BIN_EXE_excerpt"));
+        let directory = binary.parent().unwrap();
+        let inherited = std::env::var("PATH").unwrap();
+        let search_path = format!("{}:{inherited}", directory.display());
+        let output: Output = Command::new("sh")
+            .arg("-c")
+            .arg(command_line)
+            .env("PATH", search_path)
             .current_dir(&scratch.root)
             .output()
             .unwrap();
@@ -167,6 +183,21 @@ mod given_outline {
 
         assert_eq!(code, 0);
         assert_eq!(stdout, "src/a.ts\n  1-1 function a\nsrc/b.rs\n  1-1 fn b\n");
+    }
+
+    #[test]
+    fn when_run_on_a_directory_holding_a_method_missing_its_name_then_every_file_is_outlined() {
+        let scratch = Scratch::new();
+        scratch.write("src/a.ts", "class A {\n  () {}\n  ok() {}\n}\n");
+        scratch.write("src/b.rs", "fn b() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["outline", "src"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "src/a.ts\n  1-4 class A\n    3-3 method A.ok\n  (a syntax error at line 1; items past it may be missing)\nsrc/b.rs\n  1-1 fn b\n"
+        );
     }
 
     #[test]
@@ -292,6 +323,42 @@ mod given_outline {
             )
         );
     }
+
+    #[test]
+    fn when_run_on_a_directory_and_one_beneath_it_then_each_file_is_outlined_once() {
+        let scratch = Scratch::new();
+        scratch.write("a.rs", "fn a() {}\n");
+        scratch.write("sub/b.rs", "fn b() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["outline", ".", "sub"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, "a.rs\n  1-1 fn a\nsub/b.rs\n  1-1 fn b\n");
+    }
+
+    #[test]
+    fn when_run_on_a_file_and_its_directory_then_the_file_is_outlined_once_as_first_named() {
+        let scratch = Scratch::new();
+        scratch.write("src/a.rs", "fn a() {}\n");
+        scratch.write("src/b.rs", "fn b() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["outline", "src/a.rs", "src"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, "src/a.rs\n  1-1 fn a\nsrc/b.rs\n  1-1 fn b\n");
+    }
+
+    #[test]
+    fn when_run_on_a_directory_and_a_symbolic_link_to_it_then_each_file_is_outlined_once() {
+        let scratch = Scratch::new();
+        scratch.write("src/a.rs", "fn a() {}\n");
+        std::os::unix::fs::symlink(scratch.root.join("src"), scratch.root.join("link")).unwrap();
+
+        let (code, stdout, stderr) = run(&scratch, &["outline", "src", "link"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, "src/a.rs\n  1-1 fn a\n");
+    }
 }
 
 mod given_show {
@@ -303,6 +370,20 @@ mod given_show {
         scratch.write("src/plan.rs", PLAN);
 
         let (code, stdout, stderr) = run(&scratch, &["show", "Plan::new", "src"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "src/plan.rs:5-7 fn Plan::new\n     5\t    pub fn new() -> Self {\n     6\t        Self\n     7\t    }\n"
+        );
+    }
+
+    #[test]
+    fn when_one_item_answers_under_a_directory_and_one_beneath_it_then_it_is_printed_once() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "Plan::new", ".", "src"]);
 
         assert_eq!(code, 0, "{stderr}");
         assert_eq!(
@@ -424,6 +505,178 @@ mod given_show {
             stderr.contains("  huge.rs:2-2 fn Huge::first\n"),
             "{stderr}"
         );
+    }
+}
+
+mod given_show_by_place {
+    use super::*;
+
+    const NEW_PRINTED: &str = "src/plan.rs:5-7 fn Plan::new\n     5\t    pub fn new() -> Self {\n     6\t        Self\n     7\t    }\n";
+
+    #[test]
+    fn when_the_line_is_in_a_method_then_the_method_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src/plan.rs:6"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, NEW_PRINTED);
+    }
+
+    #[test]
+    fn when_the_place_carries_a_compiler_s_column_then_the_method_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src/plan.rs:6:9"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, NEW_PRINTED);
+    }
+
+    #[test]
+    fn when_the_place_is_a_header_s_line_range_then_the_item_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src/plan.rs:5-7"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(stdout, NEW_PRINTED);
+    }
+
+    #[test]
+    fn when_the_line_is_an_attribute_above_an_item_then_the_item_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("plan.rs", "#[derive(Debug)]\npub struct Plan;\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "plan.rs:1"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "plan.rs:1-2 struct Plan\n     1\t#[derive(Debug)]\n     2\tpub struct Plan;\n"
+        );
+    }
+
+    #[test]
+    fn when_the_line_is_in_a_one_line_impl_then_its_method_is_printed() {
+        let scratch = Scratch::new();
+        scratch.write("a.rs", "impl A { fn new() {} }\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "a.rs:1"]);
+
+        assert_eq!(code, 0, "{stderr}");
+        assert_eq!(
+            stdout,
+            "a.rs:1-1 fn A::new\n     1\timpl A { fn new() {} }\n"
+        );
+    }
+
+    #[test]
+    fn when_the_line_is_a_use_then_no_item_holds_it_and_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("a.rs", "use std::fs;\n\nfn a() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "a.rs:1"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: no item holds line 1 of a.rs; `excerpt outline a.rs` lists the items there\n"
+        );
+    }
+
+    #[test]
+    fn when_the_line_is_past_the_file_s_end_then_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src/plan.rs:11"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: line 11 is past the end of src/plan.rs, which holds 10 lines\n"
+        );
+    }
+
+    #[test]
+    fn when_items_side_by_side_hold_the_line_then_each_is_listed_and_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("s.rs", "struct A; struct B;\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "s.rs:1"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: 2 items side by side hold line 1 of s.rs; name one by its kind or a qualified name:\n  s.rs:1-1 struct A\n  s.rs:1-1 struct B\n"
+        );
+    }
+
+    #[test]
+    fn when_the_item_holding_the_line_is_too_long_then_its_members_are_offered_and_it_exits_1() {
+        let scratch = Scratch::new();
+        let mut text = String::from("impl Huge {\n    fn first() {}\n");
+        text.push_str(&"\n".repeat(1_000));
+        text.push_str("    fn last() {}\n}\n");
+        scratch.write("huge.rs", &text);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "huge.rs:500"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert!(stderr.contains("spans 1004 lines"), "{stderr}");
+        assert!(
+            stderr.contains("  huge.rs:2-2 fn Huge::first\n"),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn when_the_path_is_a_directory_then_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("src/plan.rs", PLAN);
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "src:6"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: a place names a line of one .rs, .ts, .mts, .cts, or .tsx file, and src is not one\n"
+        );
+    }
+
+    #[test]
+    fn when_the_path_is_a_file_in_another_language_then_it_exits_1() {
+        let scratch = Scratch::new();
+        scratch.write("tool.py", "def run(): pass\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "tool.py:1"]);
+
+        assert_eq!(code, 1);
+        assert_eq!(stdout, "");
+        assert_eq!(
+            stderr,
+            "excerpt: a place names a line of one .rs, .ts, .mts, .cts, or .tsx file, and tool.py is not one\n"
+        );
+    }
+
+    #[test]
+    fn when_the_path_does_not_exist_then_it_exits_3() {
+        let scratch = Scratch::new();
+
+        let (code, stdout, stderr) = run(&scratch, &["show", "missing.rs:1"]);
+
+        assert_eq!(code, 3);
+        assert_eq!(stdout, "");
+        assert!(stderr.contains("could not read missing.rs"), "{stderr}");
     }
 }
 
@@ -712,6 +965,266 @@ mod given_brief {
         assert_eq!(
             output["hookSpecificOutput"]["additionalContext"],
             excerpt::report::subagent_brief()
+        );
+    }
+}
+
+mod given_uses {
+    use super::*;
+
+    const NO_TEXT_MATCH: &str = "(0 text matches of `plan` in comments, strings, and the like)";
+    const NEXT_PAGE_PREFIX: &str = "more uses stand; the next page is: ";
+
+    fn calls(count: usize) -> String {
+        let mut text = String::from("fn run() {\n");
+        for _ in 0..count {
+            text.push_str("    plan();\n");
+        }
+        text.push_str("}\n");
+        text
+    }
+
+    fn use_line_count(stdout: &str) -> usize {
+        stdout.lines().filter(|line| line.contains('\t')).count()
+    }
+
+    #[test]
+    fn when_a_method_uses_the_name_then_the_line_is_printed_under_the_method() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "fold.rs",
+            "pub struct Fold;\n\nimpl Fold {\n    pub fn new() -> Self {\n        plan();\n        Self\n    }\n}\n",
+        );
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("fold.rs:4-7 fn Fold::new\n     5\t        plan();\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_an_impl_s_own_lines_surround_its_method_then_each_stretch_is_headed_by_its_item() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "fold.rs",
+            "impl From<Plan> for Fold {\n    fn from(plan: Plan) -> Self {\n        Fold\n    }\n    delegate!(Plan);\n}\n",
+        );
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "Plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            "fold.rs:1-6 impl From for Fold\n     1\timpl From<Plan> for Fold {\nfold.rs:2-4 fn Fold::from\n     2\t    fn from(plan: Plan) -> Self {\nfold.rs:1-6 impl From for Fold\n     5\t    delegate!(Plan);\n(0 text matches of `Plan` in comments, strings, and the like)\n"
+        );
+    }
+
+    #[test]
+    fn when_an_import_names_the_name_then_the_line_is_printed_under_the_file_s_path() {
+        let scratch = Scratch::new();
+        scratch.write("fold.rs", "use crate::plan::Plan;\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "Plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            "fold.rs\n     1\tuse crate::plan::Plan;\n(0 text matches of `Plan` in comments, strings, and the like)\n"
+        );
+    }
+
+    #[test]
+    fn when_exactly_the_bound_of_lines_holds_uses_then_the_page_says_nothing_more_stands() {
+        let scratch = Scratch::new();
+        scratch.write("run.rs", &calls(USES_LINES_MAX));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(use_line_count(&stdout), USES_LINES_MAX);
+        assert_eq!(stdout.lines().last(), Some(NO_TEXT_MATCH));
+    }
+
+    #[test]
+    fn when_the_page_breaks_then_its_next_command_resumes_on_the_next_line_exactly() {
+        let scratch = Scratch::new();
+        let line_count = USES_LINES_MAX.checked_add(1).unwrap();
+        scratch.write("run.rs", &calls(line_count));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(use_line_count(&stdout), USES_LINES_MAX);
+        let last = stdout.lines().last().unwrap();
+        let next_command = last.strip_prefix(NEXT_PAGE_PREFIX).unwrap();
+        assert_eq!(next_command, "excerpt uses plan . --after run.rs:101");
+
+        let (code, stdout, stderr) = run_in_shell(&scratch, next_command);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("run.rs:1-103 fn run\n   102\t    plan();\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_one_line_is_held_by_more_items_than_the_bound_then_the_rest_are_counted_and_the_next_page_resumes_past_it()
+     {
+        let scratch = Scratch::new();
+        let item_count = USES_LINES_MAX.checked_add(5).unwrap();
+        let mut crowded = String::new();
+        for index in 0..item_count {
+            write!(crowded, "fn f{index}() {{ plan(); }} ").unwrap();
+        }
+        scratch.write("run.rs", &format!("{crowded}\nfn last() {{ plan(); }}\n"));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(use_line_count(&stdout), USES_LINES_MAX);
+        let lines: Vec<&str> = stdout.lines().collect();
+        let mark_index = lines.len().checked_sub(3).unwrap();
+        assert_eq!(
+            lines.get(mark_index).copied(),
+            Some("  (5 more items holding uses on line 1, left out at the page's bound of 100)")
+        );
+        let last = lines.last().unwrap();
+        let next_command = last.strip_prefix(NEXT_PAGE_PREFIX).unwrap();
+        assert_eq!(next_command, "excerpt uses plan . --after run.rs:1");
+
+        let (code, stdout, stderr) = run_in_shell(&scratch, next_command);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("run.rs:2-2 fn last\n     2\tfn last() {{ plan(); }}\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_resumed_into_a_file_walked_before_one_sorting_ahead_of_it_then_the_later_file_is_printed()
+     {
+        let scratch = Scratch::new();
+        scratch.write("a/x.rs", "use plan;\n");
+        scratch.write("a-b.rs", "use plan;\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "--after", "a/x.rs:1"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("a-b.rs\n     1\tuse plan;\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_a_line_runs_past_the_byte_bound_then_it_is_printed_cut_and_marked() {
+        let scratch = Scratch::new();
+        let line = format!("    plan(\"{}\");", "x".repeat(USE_LINE_BYTES_MAX));
+        scratch.write("run.rs", &format!("fn run() {{\n{line}\n}}\n"));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        let kept = line.get(..USE_LINE_BYTES_MAX).unwrap();
+        assert_eq!(
+            stdout,
+            format!("run.rs:1-3 fn run\n     2\t{kept} [cut at 200 bytes]\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_no_use_stands_then_it_exits_1_naming_the_paths_and_the_text_matches() {
+        let scratch = Scratch::new();
+        scratch.write("src/run.rs", "// plan the run\nfn run() {}\n");
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "src"]);
+
+        assert_eq!((code, stdout.as_str()), (1, ""));
+        assert_eq!(
+            stderr,
+            "excerpt: no use of `plan` under src; 1 text match of `plan` in comments, strings, and the like\n"
+        );
+    }
+
+    #[test]
+    fn when_no_use_stands_past_the_resume_point_then_it_exits_1_naming_it() {
+        let scratch = Scratch::new();
+        scratch.write("run.rs", &calls(1));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "--after", "run.rs:2"]);
+
+        assert_eq!((code, stdout.as_str()), (1, ""));
+        assert_eq!(
+            stderr,
+            "excerpt: no use of `plan` under . past run.rs:2; 0 text matches of `plan` in comments, strings, and the like\n"
+        );
+    }
+
+    #[test]
+    fn when_the_resume_file_is_not_walked_then_it_exits_1_naming_it() {
+        let scratch = Scratch::new();
+        scratch.write("run.rs", &calls(1));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "--after", "gone.rs:2"]);
+
+        assert_eq!((code, stdout.as_str()), (1, ""));
+        assert_eq!(
+            stderr,
+            "excerpt: --after names gone.rs, which the walk of . does not reach; pass a path as uses printed it\n"
+        );
+    }
+
+    #[test]
+    fn when_resumed_into_a_directory_it_cannot_read_then_it_exits_3_naming_the_read_failure() {
+        let scratch = Scratch::new();
+        scratch.write("run.rs", &calls(1));
+        scratch.write("locked/x.rs", &calls(1));
+        let locked = scratch.root.join("locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let result = run(&scratch, &["uses", "plan", ".", "--after", "locked/x.rs:1"]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let (code, stdout, stderr) = result;
+
+        assert_eq!((code, stdout.as_str()), (3, ""));
+        assert!(stderr.starts_with("excerpt: could not read "), "{stderr}");
+        assert!(stderr.contains("locked"), "{stderr}");
+    }
+
+    #[test]
+    fn when_a_qualified_name_is_asked_for_then_uses_through_other_paths_are_counted() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "run.rs",
+            "fn run() {\n    Plan::new();\n    other.new();\n}\n",
+        );
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "Plan::new"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            "run.rs:1-4 fn run\n     2\t    Plan::new();\n(1 use of `new` not tied to `Plan::new`, and 0 text matches of `new` in comments, strings, and the like)\n"
+        );
+    }
+
+    #[test]
+    fn when_a_file_holds_a_syntax_error_then_its_uses_are_printed_beside_a_note_of_it() {
+        let scratch = Scratch::new();
+        scratch.write(
+            "run.rs",
+            "fn run() {\n    plan();\n}\n\nfn broken( {\n}\n\nfn after() {\n    plan();\n}\n",
+        );
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan"]);
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!(
+                "run.rs:1-3 fn run\n     2\t    plan();\nrun.rs:8-10 fn after\n     9\t    plan();\n  (a syntax error at line 5; uses past it may be misread)\n{NO_TEXT_MATCH}\n"
+            )
         );
     }
 }

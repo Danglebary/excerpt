@@ -1,24 +1,25 @@
-//! The imperative shell: walks the paths, reads the files, prints what the library
-//! rendered, and turns every outcome into an exit code. Every decision it acts on is made
-//! by the library.
-
 use std::fs;
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use excerpt::brief;
-use excerpt::cli::{self, Command};
+use excerpt::cli::{self, Command, Place};
 use excerpt::exit_code;
 use excerpt::guard::{self, HOOK_INPUT_BYTES_MAX, HookInput, ReadCall, ReadScreen, Verdict};
 use excerpt::item::{self, Outline};
 use excerpt::language::Language;
 use excerpt::parallel::{self, ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use excerpt::query::{self, Answer};
-use excerpt::report::{self, Entry, File, Listing, OUTLINE_ITEMS_MAX};
-use excerpt::select::{self, Found, Match, Selection};
+use excerpt::report::{
+    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Resumed, SideBySide, UsesEnd,
+    UsesPage, UsesRequest,
+};
+use excerpt::select::{self, AtLine, Found, LineQuery, Match, Selection};
+use excerpt::uses::{self, FileUses, Search};
+use excerpt::visited::{Root, Visit, Visited};
 
 /// The largest file read; a larger one is named as skipped.
 const FILE_BYTES_MAX: u64 = 2_097_152;
@@ -44,6 +45,12 @@ fn main() -> ExitCode {
         }
         Ok(Command::Outline { paths }) => run_outline(&paths),
         Ok(Command::Show { name, all, paths }) => run_show(&name, all, &paths),
+        Ok(Command::ShowPlace(place)) => run_show_place(&place),
+        Ok(Command::Uses { name, after, paths }) => run_uses(&UsesCall {
+            name: &name,
+            after: after.as_ref(),
+            paths: &paths,
+        }),
         Ok(Command::Guard) => run_guard(),
         Ok(Command::Brief) => run_brief(),
         Err(fault) => emit("", &report::usage_fault(&fault), exit_code::USAGE),
@@ -96,6 +103,7 @@ struct Collected {
 }
 
 fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
+    let mut roots = Vec::new();
     for path in paths {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
@@ -109,11 +117,26 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
         if metadata.is_file() && Language::of_path(Path::new(path)).is_none() {
             return Err((exit_code::REFUSED, report::unsupported(path)));
         }
+        let canonical = match fs::canonicalize(path) {
+            Ok(canonical) => canonical,
+            Err(error) => {
+                return Err((
+                    exit_code::IO,
+                    report::read_failure(path, &error.to_string()),
+                ));
+            }
+        };
+        roots.push(Root {
+            canonical,
+            argument: PathBuf::from(path),
+        });
     }
+    assert_eq!(roots.len(), paths.len(), "every path has its root");
     let mut sources = Vec::new();
     let mut failures = String::new();
     let mut entries: usize = 0;
-    for path in paths {
+    let mut visited = Visited::new(FILES_MAX);
+    for (path, root) in paths.iter().zip(&roots) {
         for walked in walker(path) {
             entries = add(entries, 1);
             if entries > ENTRIES_MAX {
@@ -132,13 +155,21 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
             let Some(language) = Language::of_path(entry.path()) else {
                 continue;
             };
+            match visited.visit(root.key(entry.path())) {
+                Visit::First => {}
+                Visit::Repeat => continue,
+                Visit::Full => {
+                    return Err((exit_code::REFUSED, report::too_many_files(FILES_MAX)));
+                }
+            }
             sources.push(Source {
                 path: shown_path(entry.path()),
                 language,
             });
-            if sources.len() > FILES_MAX {
-                return Err((exit_code::REFUSED, report::too_many_files(FILES_MAX)));
-            }
+            assert!(
+                sources.len() <= FILES_MAX,
+                "each source is a distinct visited file"
+            );
         }
     }
     if sources.is_empty() {
@@ -450,6 +481,174 @@ fn run_show(name: &str, all: bool, paths: &[String]) -> u8 {
         exit_code::REFUSED
     };
     emit(&printed, &notes, code)
+}
+
+struct UsesCall<'call> {
+    name: &'call str,
+    after: Option<&'call Place>,
+    paths: &'call [String],
+}
+
+fn run_uses(call: &UsesCall<'_>) -> u8 {
+    let UsesCall { name, after, paths } = *call;
+    let parsed = match uses::parse(name) {
+        Ok(parsed) => parsed,
+        Err(fault) => return emit("", &report::query_fault(&fault), exit_code::USAGE),
+    };
+    let collected = match collect_sources(paths) {
+        Ok(collected) => collected,
+        Err((code, message)) => return emit("", &message, code),
+    };
+    let walked = match report::resumed(&collected.sources, after, |source| &source.path) {
+        Resumed::From(walked) => walked,
+        Resumed::Unwalked(place) => {
+            let unwalked = report::unwalked_after(paths, place);
+            let failed = !collected.failures.is_empty();
+            let mut message = collected.failures;
+            message.push_str(&unwalked);
+            let code = if failed {
+                exit_code::IO
+            } else {
+                exit_code::REFUSED
+            };
+            return emit("", &message, code);
+        }
+    };
+    let shape = NameShape::of(&parsed);
+    let mut page = UsesPage::new(UsesRequest {
+        name,
+        shape,
+        paths,
+        after,
+    });
+    let mut failed = !collected.failures.is_empty();
+    let mut notes = collected.failures;
+    let find_uses = |source: &Source, text: String| {
+        uses::find(&Search {
+            language: source.language,
+            path: &source.path,
+            text: &text,
+            name: &parsed,
+        })
+    };
+    consume_sources(walked, find_uses, |source, outcome| match outcome {
+        Sourced::Used(FileUses::Searched(found)) => page.push(&source.path, &found),
+        Sourced::Used(FileUses::Screened) => ControlFlow::Continue(()),
+        Sourced::TooLarge(bytes) => {
+            notes.push_str(&report::skipped(&source.path, &too_large(bytes)));
+            ControlFlow::Continue(())
+        }
+        Sourced::NotText => {
+            notes.push_str(&report::skipped(&source.path, &Entry::NotText));
+            ControlFlow::Continue(())
+        }
+        Sourced::Failed(error) => {
+            notes.push_str(&report::read_failure(&source.path, &error.to_string()));
+            failed = true;
+            ControlFlow::Continue(())
+        }
+    });
+    let (printed, found_code) = match page.finish() {
+        UsesEnd::Printed(text) => (text, exit_code::SUCCESS),
+        UsesEnd::NoUse(refusal) => {
+            notes.push_str(&refusal);
+            (String::new(), exit_code::REFUSED)
+        }
+    };
+    let code = if failed { exit_code::IO } else { found_code };
+    emit(&printed, &notes, code)
+}
+
+fn run_show_place(place: &Place) -> u8 {
+    let metadata = match fs::metadata(&place.path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let message = report::read_failure(&place.path, &error.to_string());
+            return emit("", &message, exit_code::IO);
+        }
+    };
+    let language = if metadata.is_file() {
+        Language::of_path(Path::new(&place.path))
+    } else {
+        None
+    };
+    let Some(language) = language else {
+        let message = report::not_a_source_file(&place.path);
+        return emit("", &message, exit_code::REFUSED);
+    };
+    let source = Source {
+        path: place.path.clone(),
+        language,
+    };
+    let load = |source: &Source, text: String| Loaded {
+        path: source.path.clone(),
+        language: source.language,
+        outline: item::outline(source.language, &text),
+        text,
+    };
+    let loaded = match use_source(&source, &load) {
+        Sourced::Used(loaded) => loaded,
+        Sourced::TooLarge(bytes) => {
+            let message = report::skipped(&place.path, &too_large(bytes));
+            return emit("", &message, exit_code::REFUSED);
+        }
+        Sourced::NotText => {
+            let message = report::skipped(&place.path, &Entry::NotText);
+            return emit("", &message, exit_code::REFUSED);
+        }
+        Sourced::Failed(error) => {
+            let message = report::read_failure(&place.path, &error.to_string());
+            return emit("", &message, exit_code::IO);
+        }
+    };
+    let (printed, refusal) = render_place(place, &loaded);
+    let code = if refusal.is_empty() {
+        exit_code::SUCCESS
+    } else {
+        exit_code::REFUSED
+    };
+    emit(&printed, &refusal, code)
+}
+
+fn render_place(place: &Place, loaded: &Loaded) -> (String, String) {
+    let items = &loaded.outline.items;
+    let query = LineQuery {
+        items,
+        text: &loaded.text,
+        line: place.line,
+    };
+    match select::at_line(&query) {
+        AtLine::PastEnd { line_count } => (String::new(), report::past_end(place, line_count)),
+        AtLine::Printable(index) => {
+            let Some(item) = items.get(index) else {
+                unreachable!("the innermost item is one of its file's outline");
+            };
+            let text = report::item_text(&loaded.path, loaded.language, item, &loaded.text);
+            (text, String::new())
+        }
+        AtLine::TooLong(index) => (String::new(), too_long(loaded, index)),
+        AtLine::Unheld => (String::new(), report::unheld(place)),
+        AtLine::SideBySide {
+            items: side_by_side,
+            count,
+        } => {
+            let headers: Vec<String> = side_by_side
+                .iter()
+                .map(|index| {
+                    let Some(item) = items.get(*index) else {
+                        unreachable!("an item side by side is one of its file's outline");
+                    };
+                    report::header(&loaded.path, loaded.language, item)
+                })
+                .collect();
+            let refusal = SideBySide {
+                place,
+                headers: &headers,
+                count,
+            };
+            (String::new(), report::side_by_side(&refusal))
+        }
+    }
 }
 
 /// A file's answer to the name, kept with its text where items answer.

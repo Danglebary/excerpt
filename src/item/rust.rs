@@ -1,14 +1,12 @@
-//! The declarations of Rust: items at a module's top level, in an inline module, and in
-//! an impl's or a trait's body. A function's body is never descended into, so a helper
-//! declared inside a function is part of that function.
-
 use tree_sitter::Node;
 
-use super::{Found, Grammar, Kind, field_text, node_text};
+use super::{Found, Grammar, Kind, NameNode, name_child, node_text};
 
 pub(super) const GRAMMAR: Grammar = Grammar {
     classify,
     leading: &["line_comment", "block_comment", "attribute_item"],
+    attached: &["attribute_item"],
+    identifiers: &["identifier", "type_identifier"],
 };
 
 /// How many wrappers a type is unwrapped through, a reference to a generic in a module
@@ -32,19 +30,22 @@ fn classify<'tree>(node: Node<'tree>, text: &str) -> Vec<Found<'tree>> {
         "mod_item" => Kind::Mod,
         _ => return Vec::new(),
     };
-    let Some(name) = field_text(node, "name", text) else {
+    let Some(name_node) = name_child(node) else {
         return Vec::new();
     };
+    let name = node_text(name_node, text).to_owned();
     let body = match node.child_by_field_name("body") {
         Some(body) if matches!(kind, Kind::Trait | Kind::Mod) => Some((body, name.clone())),
         _ => None,
     };
-    vec![Found { kind, name, body }]
+    vec![Found {
+        kind,
+        name,
+        name_node: NameNode::Field(name_node),
+        body,
+    }]
 }
 
-/// An impl is named by its type, `Cursor`, or by its trait and type, `Display for
-/// Cursor`; either way the methods inside are qualified by the type alone, which is how
-/// a caller names them.
 fn impl_found<'tree>(node: Node<'tree>, text: &str) -> Option<Found<'tree>> {
     let type_node = node.child_by_field_name("type")?;
     let type_name = bare_type_name(type_node, text)?;
@@ -61,13 +62,12 @@ fn impl_found<'tree>(node: Node<'tree>, text: &str) -> Option<Found<'tree>> {
     Some(Found {
         kind: Kind::Impl,
         name,
+        name_node: NameNode::Unnamed,
         body,
     })
 }
 
-/// The bare name of a type: `Cursor` for `Cursor<'t>`, `&'a Cursor`, or `text::Cursor`.
-/// A type of any other shape, a tuple or a slice, is named as written.
-fn bare_type_name(node: Node<'_>, text: &str) -> Option<String> {
+pub fn bare_type_name(node: Node<'_>, text: &str) -> Option<String> {
     let mut current = node;
     for _ in 0..TYPE_UNWRAPPINGS_MAX {
         let inner = match current.kind() {
@@ -75,7 +75,12 @@ fn bare_type_name(node: Node<'_>, text: &str) -> Option<String> {
                 current.child_by_field_name("type")
             }
             "scoped_type_identifier" => current.child_by_field_name("name"),
-            _ => return Some(node_text(current, text).to_owned()),
+            _ => {
+                if current.is_missing() {
+                    return None;
+                }
+                return Some(node_text(current, text).to_owned());
+            }
         };
         current = inner?;
     }

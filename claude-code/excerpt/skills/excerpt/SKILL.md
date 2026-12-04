@@ -1,15 +1,15 @@
 ---
 name: excerpt
-description: Read Rust and TypeScript code by item with `excerpt` instead of `grep -n` followed by `sed -n A,Bp`, `head`, or `cat`. Use whenever you would read a function, method, struct, enum, trait, impl, class, interface, or module from a .rs, .ts, or .tsx file, find which file defines an item, or survey what a file or directory declares - `excerpt outline PATH` lists every item with the lines it spans, and `excerpt show NAME [PATH]` prints one whole, its doc comments and attributes included, every line numbered.
+description: Read Rust and TypeScript code by item with `excerpt` instead of `grep -n` followed by `sed -n A,Bp`, `head`, or `cat`. Use whenever you would read a function, method, struct, enum, trait, impl, class, interface, or module from a .rs, .ts, or .tsx file, find which file defines an item, survey what a file or directory declares, read the code at a line a compiler error names, or find where a name is used instead of `grep -n NAME` - `excerpt outline PATH` lists every item with the lines it spans, `excerpt show NAME [PATH]` prints one whole, its doc comments and attributes included, every line numbered, `excerpt show PATH:LINE` prints the item holding that line, and `excerpt uses NAME [PATH]` prints each line using the name beneath the item holding it.
 ---
 
 # Reading code with excerpt
 
-`excerpt` parses Rust and TypeScript and answers two questions in one call each: what does this file or directory declare, and what does this one item say. It replaces the two-step read of finding a line with `grep -n` and guessing a range for `sed -n`, which cuts a function off as often as it reads too much.
+`excerpt` parses Rust and TypeScript and answers three questions in one call each: what does this file or directory declare, what does this one item say, and where is this name used. It replaces the two-step read of finding a line with `grep -n` and guessing a range for `sed -n`, which cuts a function off as often as it reads too much.
 
-Reach for it whenever the thing to read is a declaration in a `.rs`, `.ts`, `.mts`, `.cts`, or `.tsx` file. Text search across files stays with `rg`, and a file that is not code, such as Markdown, TOML, or JSON, stays with the Read tool.
+Reach for it whenever the thing to read is a declaration in a `.rs`, `.ts`, `.mts`, `.cts`, or `.tsx` file, or the uses of a name declared there. Search for other text stays with `rg`, and a file that is not code, such as Markdown, TOML, or JSON, stays with the Read tool.
 
-The plugin's hook blocks printing lines of these files from Bash through a `sed -n` line range, `awk` line numbers, `head`, `tail`, or `cat`, and blocks a subagent's Read of one past 300 lines that names no `offset` or `limit`; its refusal names the `outline` and `show` commands for the file. A line that belongs to no item, such as an import or the line a compiler error names, is read with the Read tool's offset and limit.
+The plugin's hook blocks printing lines of these files from Bash through a `sed -n` line range, `awk` line numbers, `head`, `tail`, or `cat`, and blocks a subagent's Read of one past 300 lines that names no `offset` or `limit`; its refusal names the `outline` and `show` commands for the file. The line a compiler error names is read with `excerpt show PATH:LINE`, and a line that belongs to no item, such as an import, with the Read tool's offset and limit.
 
 ## Survey: outline
 
@@ -44,6 +44,42 @@ src/plan/mod.rs:251-260 fn Cursor::new
 
 The path defaults to the working directory, so `excerpt show plan` searches the whole tree; naming a narrower path is faster and finds fewer namesakes.
 
+## Read the item at a line: show PATH:LINE
+
+```bash
+excerpt show src/plan/mod.rs:252
+excerpt show src/plan/mod.rs:252:17
+excerpt show src/plan/mod.rs:252-254
+```
+
+Prints the innermost item holding the line, whole, the way `show NAME` prints it. Pass the place a compiler error, a stack trace, or a test failure names, as it names it: a column is ignored, and a range is read from its first line. Neither a path after the place nor `--all` is taken.
+
+## Find uses: uses
+
+```bash
+excerpt uses Cursor::new src
+```
+
+Prints every line that uses the name, numbered, beneath the innermost item holding it, or beneath the file's path where no item does:
+
+```
+src/plan/mod.rs:94-165 fn plan
+   120	    let cursor = Cursor::new(text);
+src/plan/mod.rs:400-412 fn given_text::when_read_then_the_cursor_starts_at_line_1
+   402	        let cursor = Cursor::new("a");
+(3 uses of `new` not tied to `Cursor::new`, and 1 text match of `new` in comments, strings, and the like)
+```
+
+Reach for it in place of `grep -n NAME` followed by a read near each hit: each hit arrives with the item it sits in, so a second read is needed only where that item is the one to read whole. A use is the name as code, matched against the syntax tree. A qualified name prints only the uses tied to it, and counts the other uses of its last segment; the name's text in comments and strings is counted, not printed. The name takes no kind, so `uses plan` rather than `uses 'fn plan'`.
+
+A page holds up to 100 lines. Past that, its last line is the command that prints the next page, which resumes after the last line printed:
+
+```bash
+excerpt uses new src --after src/plan/mod.rs:402
+```
+
+A line held by more items than that prints 100 of them and counts the rest.
+
 ## Names
 
 A name is what an outline prints after the line numbers, and any trailing part of it:
@@ -66,8 +102,10 @@ A refusal exits 1, prints nothing on stdout, and says on stderr what to do next:
 - **Several items answer.** It lists each with its file, lines, and kind. Qualify the name (`Cursor::new` rather than `new`) or lead with its kind, or pass `--all` to print every match, up to 20.
 - **No item answers.** Outline the path to see what is there; the name is matched exactly, segment by segment.
 - **The item spans more than 1,000 lines.** It lists the item's members; show one of them instead.
+- **No item holds the line.** The line is an import or another line outside every item; outline the file, or read the line with the Read tool's offset and limit.
+- **No line uses the name.** It counts the text matches it found in comments and strings; check the name's spelling, or search for the text with `rg`.
 
-A path that does not exist exits 3, and arguments it cannot parse exit 2.
+A path that does not exist exits 3, and arguments it cannot parse exit 2, a `uses` name led by a kind included.
 
 ## Editing what you read
 

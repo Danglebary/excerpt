@@ -1,7 +1,20 @@
-use super::{Pattern, Scope, Search, search_of};
+use super::{Pattern, Program, Scope, Search, search_of};
 
-const fn search(pattern: Pattern, scope: Scope) -> Search {
-    Search { pattern, scope }
+const fn search(pattern: Pattern, scope: Scope) -> (Pattern, Scope) {
+    (pattern, scope)
+}
+
+fn kind_of(command: &str) -> Option<(Pattern, Scope)> {
+    let search = search_of(command)?;
+    Some((search.pattern, search.scope))
+}
+
+const fn uses(pattern: Pattern, scope: Scope) -> Search {
+    Search {
+        program: Program::Uses,
+        pattern,
+        scope,
+    }
 }
 
 mod given_a_command_naming_its_paths {
@@ -34,7 +47,7 @@ mod given_a_command_naming_its_paths {
 
         for (command, scope) in rows {
             assert_eq!(
-                search_of(command),
+                kind_of(command),
                 Some(search(Pattern::Identifier, scope)),
                 "{command}"
             );
@@ -89,7 +102,7 @@ mod given_a_command_naming_its_pattern {
 
         for (command, pattern) in rows {
             assert_eq!(
-                search_of(command),
+                kind_of(command),
                 Some(search(pattern, Scope::Tree)),
                 "{command}"
             );
@@ -124,7 +137,7 @@ mod given_a_command_holding_several_programs {
         ];
 
         for (command, expected) in rows {
-            assert_eq!(search_of(command), expected, "{command}");
+            assert_eq!(kind_of(command), expected, "{command}");
         }
     }
 }
@@ -168,6 +181,135 @@ mod given_a_command_whose_searcher_reads_no_files {
         ];
 
         for command in rows {
+            assert_eq!(kind_of(command), None, "{command}");
+        }
+    }
+}
+
+mod given_a_command_running_a_searcher {
+    use super::*;
+
+    #[test]
+    fn when_its_search_is_read_then_the_program_is_the_searcher() {
+        let rows = [
+            ("rg plan src", Program::Rg),
+            ("grep -rn plan src", Program::Grep),
+            ("egrep -rn plan src", Program::Grep),
+            ("fgrep -rn plan src", Program::Grep),
+            ("excerpt uses plan src", Program::Uses),
+            ("just excerpt uses plan src", Program::Uses),
+            ("cargo test | rg FAILED; excerpt uses plan", Program::Uses),
+        ];
+
+        for (command, program) in rows {
+            let found = search_of(command).map(|search| search.program);
+            assert_eq!(found, Some(program), "{command}");
+        }
+    }
+}
+
+mod given_an_excerpt_uses_command {
+    use super::*;
+
+    #[test]
+    fn when_its_search_is_read_then_the_name_is_the_pattern_and_the_paths_the_scope() {
+        let rows = [
+            ("excerpt uses plan", uses(Pattern::Identifier, Scope::Tree)),
+            (
+                "just excerpt uses plan",
+                uses(Pattern::Identifier, Scope::Tree),
+            ),
+            (
+                "excerpt uses plan src/plan.rs",
+                uses(Pattern::Identifier, Scope::CodeFiles),
+            ),
+            (
+                "just excerpt uses plan src/a.rs src/b.ts",
+                uses(Pattern::Identifier, Scope::CodeFiles),
+            ),
+            (
+                "excerpt uses plan src",
+                uses(Pattern::Identifier, Scope::Tree),
+            ),
+            (
+                "excerpt uses plan README.md",
+                uses(Pattern::Identifier, Scope::OtherFiles),
+            ),
+            (
+                "excerpt uses Query::parse src",
+                uses(Pattern::Qualified, Scope::Tree),
+            ),
+            (
+                "excerpt uses \"$NAME\" src/plan.rs",
+                uses(Pattern::Other, Scope::CodeFiles),
+            ),
+            (
+                "excerpt uses plan src/plan.rs | head -20",
+                uses(Pattern::Identifier, Scope::CodeFiles),
+            ),
+        ];
+
+        for (command, expected) in rows {
+            assert_eq!(search_of(command), Some(expected), "{command}");
+        }
+    }
+
+    #[test]
+    fn when_it_resumes_after_a_place_then_the_place_is_neither_name_nor_path() {
+        let rows = [
+            (
+                "excerpt uses plan --after src/a.rs:12",
+                uses(Pattern::Identifier, Scope::Tree),
+            ),
+            (
+                "excerpt uses plan src/plan.rs --after src/plan.rs:12",
+                uses(Pattern::Identifier, Scope::CodeFiles),
+            ),
+            (
+                "just excerpt uses --after src/a.rs:12 plan src/plan.rs",
+                uses(Pattern::Identifier, Scope::CodeFiles),
+            ),
+            (
+                "excerpt uses plan src --after \"$PLACE\"",
+                uses(Pattern::Identifier, Scope::Tree),
+            ),
+        ];
+
+        for (command, expected) in rows {
+            assert_eq!(search_of(command), Some(expected), "{command}");
+        }
+    }
+
+    #[test]
+    fn when_the_grammar_refuses_it_then_none_is_found() {
+        let rows = [
+            "excerpt uses",
+            "just excerpt uses",
+            "excerpt uses --after src/a.rs:12",
+            "excerpt uses plan --after",
+            "excerpt uses --bogus plan",
+            "excerpt uses --after=src/a.rs:12 plan",
+            "excerpt uses plan --after src/a.rs",
+            "excerpt uses plan --after a.rs:0",
+            "excerpt uses plan --after a.rs:1 --after a.rs:2",
+            "excerpt uses 'fn plan'",
+        ];
+
+        for command in rows {
+            assert_eq!(search_of(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn when_it_runs_another_subcommand_then_none_is_found() {
+        let rows = [
+            "excerpt show plan src/uses.rs",
+            "excerpt outline src/uses.rs",
+            "echo uses plan",
+            "cat src/uses.rs",
+        ];
+
+        for command in rows {
             assert_eq!(search_of(command), None, "{command}");
         }
     }
@@ -203,7 +345,7 @@ mod given_a_command_whose_searcher_reads_the_tree_unnamed {
 
         for (command, pattern) in rows {
             assert_eq!(
-                search_of(command),
+                kind_of(command),
                 Some(search(pattern, Scope::Tree)),
                 "{command}"
             );

@@ -1,24 +1,3 @@
-//! The hook's verdicts on a Bash command and on a Read.
-//!
-//! On a Bash command, the verdict is whether it prints lines of a file excerpt reads
-//! through a reader agents reach for in place of `outline` and `show`; on a Read, whether
-//! a subagent takes a long code file whole.
-//!
-//! Pure and deliberately narrow. The command is parsed with bash's own grammar, and every
-//! simple command in it is judged wherever it stands: in a list, a pipeline, a loop, a
-//! condition, or a command substitution, an unquoted heredoc's included. Quoted text, a
-//! comment, and a quoted heredoc's body are text to that grammar, so a message or a script
-//! that only mentions a reader passes. A command is denied when it is `sed -n` printing a
-//! line range, bounded by line numbers or by a pattern at either end, `awk` printing lines
-//! by their numbers, `head`, `tail` other than following a file, or `cat`; it reads a file
-//! in a language excerpt reads, named as an argument or redirected into it; and its
-//! standard output is not redirected to a file. Standard input, a print of the lines one
-//! pattern matches, a file named through a variable, and every other file pass.
-//!
-//! A Read is denied when a subagent makes it, it names no `offset` or `limit`, its file is
-//! in a language excerpt reads, and the file runs past `SUBAGENT_READ_LINES_MAX` lines.
-//! The shell counts the lines; every other Read passes without its file being opened.
-
 use std::convert::Infallible;
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -1433,9 +1412,7 @@ pub fn read_verdict(call: &ReadCall, line_count: usize) -> Verdict {
     }
 }
 
-/// `path` as one shell word: bare where every character is plain, else single-quoted, a
-/// single quote inside it written as `'\''`.
-fn shell_word(path: &str) -> String {
+pub(crate) fn shell_word(path: &str) -> String {
     let is_plain = |character: char| {
         character.is_ascii_alphanumeric() || BARE_WORD_PUNCTUATION.contains(character)
     };
@@ -1468,7 +1445,10 @@ pub fn line_count(bytes: &[u8]) -> usize {
 }
 
 fn is_digits(text: &str) -> bool {
-    !text.is_empty() && text.chars().all(|character| character.is_ascii_digit())
+    if text.is_empty() {
+        return false;
+    }
+    text.chars().all(|character| character.is_ascii_digit())
 }
 
 /// The value a word stands for where the command spells it out: quotes removed and

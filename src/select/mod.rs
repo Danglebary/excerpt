@@ -1,8 +1,4 @@
-//! Which of the items answering a name `show` keeps and prints: exactly one, or every one
-//! under `--all` up to a bound, and never an item longer than a reader can take in at
-//! once.
-
-use crate::item::Item;
+use crate::item::{self, Item};
 
 /// The most items `--all` prints.
 pub const PRINTED_MATCHES_MAX: usize = 20;
@@ -98,6 +94,115 @@ pub fn select(found: Found, all: bool) -> Selection {
 #[must_use]
 pub fn printable(item: &Item) -> bool {
     item.lines().count() <= ITEM_LINES_MAX
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Holding {
+    Innermost(usize),
+    Unheld,
+    SideBySide { items: Vec<usize>, count: usize },
+}
+
+pub struct LineQuery<'file> {
+    pub items: &'file [Item],
+    pub text: &'file str,
+    pub line: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum AtLine {
+    PastEnd { line_count: usize },
+    Printable(usize),
+    TooLong(usize),
+    Unheld,
+    SideBySide { items: Vec<usize>, count: usize },
+}
+
+/// # Panics
+///
+/// When the query's line is 0, since lines are numbered from 1.
+#[must_use]
+pub fn at_line(query: &LineQuery<'_>) -> AtLine {
+    let LineQuery { items, text, line } = *query;
+    assert!(line >= 1, "lines are numbered from 1");
+    let line_count = text.lines().count();
+    if line > line_count {
+        return AtLine::PastEnd { line_count };
+    }
+    match holding(items, line) {
+        Holding::Innermost(index) => {
+            let Some(item) = items.get(index) else {
+                unreachable!("the innermost item is one of its file's outline");
+            };
+            assert!(
+                item.lines().last() <= line_count,
+                "an item ends within its file"
+            );
+            if printable(item) {
+                AtLine::Printable(index)
+            } else {
+                AtLine::TooLong(index)
+            }
+        }
+        Holding::Unheld => AtLine::Unheld,
+        Holding::SideBySide {
+            items: side_by_side,
+            count,
+        } => AtLine::SideBySide {
+            items: side_by_side,
+            count,
+        },
+    }
+}
+
+/// # Panics
+///
+/// When `line` is 0, since lines are numbered from 1.
+#[must_use]
+pub fn holding(items: &[Item], line: usize) -> Holding {
+    assert!(line >= 1, "lines are numbered from 1");
+    let mut innermost = Vec::new();
+    let mut count: usize = 0;
+    for (index, candidate) in items.iter().enumerate() {
+        if !holds(candidate, line) {
+            continue;
+        }
+        let members = item::members(items, index);
+        if members.iter().any(|member| holds(member, line)) {
+            continue;
+        }
+        let Some(next_count) = count.checked_add(1) else {
+            unreachable!("a count of a file's items fits in a usize");
+        };
+        count = next_count;
+        if innermost.len() < KEPT_MATCHES_MAX {
+            innermost.push(index);
+        }
+    }
+    assert!(innermost.len() <= count, "every kept item is counted");
+    match innermost.as_slice() {
+        [] => {
+            assert_eq!(count, 0, "no item is kept only where none is counted");
+            Holding::Unheld
+        }
+        [only] => {
+            assert_eq!(count, 1, "an item kept alone is the only one counted");
+            Holding::Innermost(*only)
+        }
+        [_, _, ..] => Holding::SideBySide {
+            items: innermost,
+            count,
+        },
+    }
+}
+
+const fn holds(item: &Item, line: usize) -> bool {
+    let lines = item.lines();
+    if lines.first() <= line {
+        line <= lines.last()
+    } else {
+        false
+    }
 }
 
 #[cfg(test)]
