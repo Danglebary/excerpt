@@ -658,6 +658,25 @@ mod given_the_subagent_brief {
     }
 }
 
+mod given_the_help {
+    use super::*;
+
+    #[test]
+    fn when_read_then_it_names_every_command_form() {
+        let forms = [
+            "excerpt outline [PATH...]",
+            "excerpt show [--all] NAME [PATH...]",
+            "excerpt show PATH:LINE",
+            "excerpt show PATH:LINE:COLUMN",
+            "excerpt show PATH:FIRST-LAST",
+            "excerpt uses NAME [PATH...] [--after PATH:LINE]",
+        ];
+        for form in forms {
+            assert!(HELP.contains(form), "{form}");
+        }
+    }
+}
+
 mod given_a_uses_page {
     use super::*;
     use crate::uses::{Enclosing, Extent, UseLine, Uses};

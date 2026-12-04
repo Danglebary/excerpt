@@ -1,8 +1,3 @@
-//! The files beside the code that state facts about it: the plugin manifest's version and
-//! the commands the skill and the README show. Each case reads the file from the tree and
-//! holds it to the crate, so a release bump or a grammar change that leaves one behind
-//! fails here.
-
 #[cfg(test)]
 mod support {
     use std::path::Path;
@@ -71,9 +66,38 @@ mod given_the_documents {
         for arguments in &shown {
             let parsed = parse_arguments(arguments);
             assert!(parsed.is_ok(), "{relative}: {arguments:?}");
-            if let Ok(Command::Show { name, .. }) = parsed {
-                assert!(excerpt::query::parse(&name).is_ok(), "{relative}: {name}");
+            match parsed {
+                Ok(Command::Show { name, .. }) => {
+                    assert!(excerpt::query::parse(&name).is_ok(), "{relative}: {name}");
+                }
+                Ok(Command::Uses { name, .. }) => {
+                    assert!(excerpt::uses::parse(&name).is_ok(), "{relative}: {name}");
+                }
+                Ok(_) | Err(_) => {}
             }
+        }
+    }
+
+    const fn reading_command(command: &Command) -> Option<&'static str> {
+        match command {
+            Command::Outline { .. } => Some("outline"),
+            Command::Show { .. } => Some("show NAME"),
+            Command::ShowPlace(_) => Some("show PATH:LINE"),
+            Command::Uses { .. } => Some("uses"),
+            Command::Help | Command::Version | Command::Guard | Command::Brief => None,
+        }
+    }
+
+    fn assert_every_reading_command_is_shown(relative: &str) {
+        let shown = commands(&read(relative));
+        let mut kinds = Vec::new();
+        for arguments in &shown {
+            if let Ok(command) = parse_arguments(arguments) {
+                kinds.extend(reading_command(&command));
+            }
+        }
+        for kind in ["outline", "show NAME", "show PATH:LINE", "uses"] {
+            assert!(kinds.contains(&kind), "{relative} shows {kind}");
         }
     }
 
@@ -85,5 +109,15 @@ mod given_the_documents {
     #[test]
     fn when_the_readme_is_read_then_every_command_it_shows_parses() {
         assert_every_command_parses("README.md", 2);
+    }
+
+    #[test]
+    fn when_the_skill_is_read_then_it_shows_every_reading_command() {
+        assert_every_reading_command_is_shown("claude-code/excerpt/skills/excerpt/SKILL.md");
+    }
+
+    #[test]
+    fn when_the_readme_is_read_then_it_shows_every_reading_command() {
+        assert_every_reading_command_is_shown("README.md");
     }
 }

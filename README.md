@@ -2,7 +2,7 @@
 
 Coding agents read code from Bash in two steps: `grep -n` to find the line a function starts on, then `sed -n 330,478p` to print a range they guess. The guess misses both ways. A range that stops short cuts the function off and costs another read, and a range that runs long fills the context with code nobody asked for. In my personal homelab server's Claude Code sessions through 2026-10-10, agents printed 2,846 line ranges with `sed -n`, 1,108 of them from Rust files; 1,170 times a `grep -n` call was followed directly by a `sed -n` call, and 200 range reads re-read a file within three calls of the last, starting inside or just past the range before.
 
-excerpt reads by item instead. It parses Rust and TypeScript with [tree-sitter](https://tree-sitter.github.io) and answers in one call what a file or directory declares, or what one item says, from the first doc comment above it to its last line.
+excerpt reads by item instead. It parses Rust and TypeScript with [tree-sitter](https://tree-sitter.github.io) and answers in one call what a file or directory declares, what one item says, from the first doc comment above it to its last line, or where a name is used, each use beneath the item holding it.
 
 ```bash
 excerpt outline src/plan
@@ -26,7 +26,31 @@ src/plan/mod.rs:251-260 fn Cursor::new
    ...
 ```
 
-A name is what an outline prints after the line numbers, or any trailing part of it, optionally led by its kind:
+A compiler error or a stack trace names a line rather than an item. `show` takes that place where a name goes and prints the innermost item holding the line, so no read guesses at the lines around it:
+
+```bash
+excerpt show src/plan/mod.rs:252
+```
+
+`PATH:LINE:COLUMN` and `PATH:FIRST-LAST` are taken as well; the column is ignored, and a range is read from its first line. A line no item holds, such as an import, is refused.
+
+`uses` replaces `grep -n NAME` followed by a read near each hit. It prints every line that uses the name, numbered, beneath the innermost item holding it, so each hit arrives with the item it sits in:
+
+```bash
+excerpt uses Cursor::new src
+```
+
+```
+src/plan/mod.rs:94-165 fn plan
+   120	    let cursor = Cursor::new(text);
+src/plan/mod.rs:400-412 fn given_text::when_read_then_the_cursor_starts_at_line_1
+   402	        let cursor = Cursor::new("a");
+(3 uses of `new` not tied to `Cursor::new`, and 1 text match of `new` in comments, strings, and the like)
+```
+
+A use is the name as code, matched against the syntax tree, so a comment or a string holding it is counted after the lines and not printed. A page holds up to 100 lines and ends with the `excerpt uses … --after PATH:LINE` command that prints the next one. `uses` takes a name without its kind.
+
+A name is what an outline prints after the line numbers, or any trailing part of it, optionally led by its kind for `show`:
 
 | Name | Answered by |
 | --- | --- |
@@ -49,7 +73,7 @@ curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/Danglebar
 
 It installs to `~/.local/bin`, or to `$EXCERPT_INSTALL_DIR`. With Nix, `nix profile install github:Danglebary/excerpt`; with cargo, `cargo install --locked --git https://github.com/Danglebary/excerpt`.
 
-The Claude Code plugin, once the binary is on `PATH`, adds a skill that teaches agents both commands and two hooks that hold them to it:
+The Claude Code plugin, once the binary is on `PATH`, adds a skill that teaches agents excerpt's commands and two hooks that hold them to it:
 
 ```
 /plugin marketplace add Danglebary/excerpt
@@ -58,14 +82,14 @@ The Claude Code plugin, once the binary is on `PATH`, adds a skill that teaches 
 
 The first hook runs `excerpt guard` before every Bash and Read call. It blocks a command that prints lines of a file excerpt reads through a `sed -n` line range, `awk` line numbers, `head`, `tail`, or `cat`, and its refusal hands the agent the `outline` and `show` commands for that file. A `sed -n` range bounded by a pattern, `/fn plan/,/^}/p`, counts as a line range. Standard input, the lines a single pattern matches, output redirected to a file, and every other kind of file pass. The hook also blocks a subagent's Read of such a file past 300 lines that names no `offset` or `limit`, pointing it at the same commands; the main thread's Reads, and a subagent's Reads of shorter files or of a range, pass. Without the binary on `PATH` every Bash call reports a non-blocking hook error, which is the signal to install it.
 
-The second hook runs `excerpt brief` as each subagent starts. It adds both commands and the reads the first hook refuses to the subagent's context, before its first prompt, so a subagent meets the rule before its first read.
+The second hook runs `excerpt brief` as each subagent starts. It adds the `outline` and `show` commands and the reads the first hook refuses to the subagent's context, before its first prompt, so a subagent meets the rule before its first read.
 
 ## Exit status
 
 | Code | Meaning |
 | --- | --- |
 | 0 | printed |
-| 1 | refused: no item answers the name, several do, one is too long to print, or a named file is in a language excerpt does not read |
+| 1 | refused: no item answers the name, several do, one is too long to print, no item holds the line, no line uses the name, or a named file is in a language excerpt does not read |
 | 2 | the arguments are malformed |
 | 3 | reading a path failed; what was printed may be incomplete |
 

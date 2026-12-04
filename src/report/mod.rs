@@ -24,9 +24,9 @@ const LINE_NUMBER_WIDTH: usize = 6;
 /// What every refusal the hook writes opens with, ahead of the read it blocked.
 pub const GUARD_DENIAL_OPENING: &str = "excerpt guard: blocked ";
 
-/// The whole grammar, which is what an agent reads before its first call.
 pub const HELP: &str = "\
-excerpt: print a source file's outline, or one of its items whole, by name.
+excerpt: print a source file's outline, one of its items whole by name or by line, or
+the lines that use a name, each beneath the item holding it.
 
 Usage:
   excerpt outline [PATH...]
@@ -37,6 +37,21 @@ Usage:
       Print the item NAME names, whole, its doc comments and attributes included, each
       line numbered. Refused when no item answers NAME, or when several do and --all is
       absent; the refusal lists them. --all prints every match, up to 20.
+  excerpt show PATH:LINE
+  excerpt show PATH:LINE:COLUMN
+  excerpt show PATH:FIRST-LAST
+      Print the innermost item holding the line, whole, the way show NAME prints it: the
+      place a compiler error or a stack trace names. A column is ignored, and a range
+      is read from its first line. Refused when no item holds the line, such as an
+      import, or when the line is past the file's end.
+  excerpt uses NAME [PATH...] [--after PATH:LINE]
+      Print each line that uses NAME, numbered, beneath the innermost item holding it,
+      or beneath the file's path where no item does. A use is NAME as code, matched
+      against the syntax tree; the uses of a qualified name's last segment that are not
+      tied to it, and NAME's text in comments and strings, are counted after the lines.
+      A page holds up to 100 lines and ends with the command that prints the next one,
+      which resumes --after the last line printed. NAME takes no kind. Refused when no
+      line uses NAME. PATH defaults to the working directory.
   excerpt guard
       The Claude Code hook the plugin runs before each Bash and Read call. Reads the
       hook's input on stdin and blocks printing lines of a file excerpt reads through a
@@ -54,12 +69,13 @@ kind, exactly as an outline prints it after the line numbers:
   impl Display for Cursor    a trait impl
 
 Reads .rs, .ts, .mts, .cts, and .tsx. A directory is walked as git sees it: ignored
-and hidden files are skipped.
+and hidden files are skipped, and a file two paths share is read once.
 
 Exit status:
   0  printed
-  1  refused: no item answers, several do, one is too long to print, or a named file
-     is in a language excerpt does not read
+  1  refused: no item answers, several do, one is too long to print, no item holds the
+     line, no line uses the name, or a named file is in a language excerpt does not
+     read
   2  the arguments are malformed
   3  reading a path failed; what was printed may be incomplete
 guard speaks Claude Code's hook codes instead: 0 lets the command run, 2 blocks it,
