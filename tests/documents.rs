@@ -21,6 +21,29 @@ mod support {
         commands
     }
 
+    const NUMBER_PLACEHOLDER_EXAMPLES: [(&str, &str); 4] = [
+        ("LINE", "12"),
+        ("COLUMN", "5"),
+        ("FIRST", "12"),
+        ("LAST", "14"),
+    ];
+
+    pub fn offered(text: &str) -> Vec<Vec<String>> {
+        let mut offered = Vec::new();
+        for line in text.lines() {
+            let Some(arguments) = line.strip_prefix("  excerpt ") else {
+                continue;
+            };
+            let unbracketed = arguments.replace(['[', ']'], "");
+            let mut filled = unbracketed.replace("...", "");
+            for (placeholder, example) in NUMBER_PLACEHOLDER_EXAMPLES {
+                filled = filled.replace(placeholder, example);
+            }
+            offered.push(words(&filled));
+        }
+        offered
+    }
+
     fn words(line: &str) -> Vec<String> {
         let mut words = Vec::new();
         let mut current = String::new();
@@ -57,68 +80,217 @@ mod given_the_plugin_manifest {
 }
 
 mod given_the_documents {
-    use super::support::{commands, read};
+    use super::support::{commands, offered, read};
     use excerpt::cli::{Command, parse_arguments};
+    use excerpt::guard::{Denial, Reader};
+    use excerpt::report::{HELP, guard_denial, subagent_brief};
 
-    fn assert_every_command_parses(relative: &str, at_least: usize) {
-        let shown = commands(&read(relative));
-        assert!(shown.len() >= at_least, "{relative} shows its commands");
-        for arguments in &shown {
+    const SKILL: &str = "claude-code/excerpt/skills/excerpt/SKILL.md";
+    const README: &str = "README.md";
+    const READINGS_MAX: usize = 16;
+    const DENIAL_PATHS: [&str; 2] = ["src/plan.rs", "'my plan.rs'"];
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Reading {
+        Outline,
+        ShowName,
+        ShowPlace,
+        Uses,
+    }
+
+    const fn reading(command: &Command) -> Option<Reading> {
+        match command {
+            Command::Outline { .. } => Some(Reading::Outline),
+            Command::Show { .. } => Some(Reading::ShowName),
+            Command::ShowPlace(_) => Some(Reading::ShowPlace),
+            Command::Uses { .. } => Some(Reading::Uses),
+            Command::Help | Command::Version | Command::Guard | Command::Brief => None,
+        }
+    }
+
+    const fn reading_after(reading: Reading) -> Option<Reading> {
+        match reading {
+            Reading::Outline => Some(Reading::ShowName),
+            Reading::ShowName => Some(Reading::ShowPlace),
+            Reading::ShowPlace => Some(Reading::Uses),
+            Reading::Uses => None,
+        }
+    }
+
+    const fn replaces_a_blocked_read(reading: Reading) -> bool {
+        match reading {
+            Reading::Outline | Reading::ShowName | Reading::ShowPlace => true,
+            Reading::Uses => false,
+        }
+    }
+
+    fn every_reading() -> Vec<Reading> {
+        let mut readings = Vec::new();
+        let mut next = Some(Reading::Outline);
+        while let Some(reading) = next {
+            assert!(
+                readings.len() < READINGS_MAX,
+                "the readings run past {READINGS_MAX}"
+            );
+            assert!(
+                !readings.contains(&reading),
+                "{reading:?} follows one reading alone"
+            );
+            readings.push(reading);
+            next = reading_after(reading);
+        }
+        readings
+    }
+
+    fn readings_shown(shown: &[Vec<String>]) -> Vec<Reading> {
+        let listed = every_reading();
+        let mut readings = Vec::new();
+        for arguments in shown {
+            let Ok(command) = parse_arguments(arguments) else {
+                continue;
+            };
+            let Some(reading) = reading(&command) else {
+                continue;
+            };
+            assert!(listed.contains(&reading), "{reading:?} is a listed reading");
+            readings.push(reading);
+        }
+        readings
+    }
+
+    fn assert_every_command_parses(source: &str, shown: &[Vec<String>]) {
+        assert!(!shown.is_empty(), "{source} shows commands");
+        for arguments in shown {
             let parsed = parse_arguments(arguments);
-            assert!(parsed.is_ok(), "{relative}: {arguments:?}");
+            assert!(parsed.is_ok(), "{source}: {arguments:?}");
             match parsed {
                 Ok(Command::Show { name, .. }) => {
-                    assert!(excerpt::query::parse(&name).is_ok(), "{relative}: {name}");
+                    assert!(excerpt::query::parse(&name).is_ok(), "{source}: {name}");
                 }
                 Ok(Command::Uses { name, .. }) => {
-                    assert!(excerpt::uses::parse(&name).is_ok(), "{relative}: {name}");
+                    assert!(excerpt::uses::parse(&name).is_ok(), "{source}: {name}");
                 }
                 Ok(_) | Err(_) => {}
             }
         }
     }
 
-    const fn reading_command(command: &Command) -> Option<&'static str> {
-        match command {
-            Command::Outline { .. } => Some("outline"),
-            Command::Show { .. } => Some("show NAME"),
-            Command::ShowPlace(_) => Some("show PATH:LINE"),
-            Command::Uses { .. } => Some("uses"),
-            Command::Help | Command::Version | Command::Guard | Command::Brief => None,
+    fn assert_shows_every_reading(source: &str, shown: &[Vec<String>]) {
+        let readings = readings_shown(shown);
+        for reading in every_reading() {
+            assert!(readings.contains(&reading), "{source} shows {reading:?}");
         }
     }
 
-    fn assert_every_reading_command_is_shown(relative: &str) {
-        let shown = commands(&read(relative));
-        let mut kinds = Vec::new();
-        for arguments in &shown {
-            if let Ok(command) = parse_arguments(arguments) {
-                kinds.extend(reading_command(&command));
+    fn denials() -> Vec<(String, Vec<Vec<String>>)> {
+        let readers = [
+            Reader::SedRange,
+            Reader::AwkRange,
+            Reader::WholeFileRead,
+            Reader::Head,
+            Reader::Tail,
+            Reader::Cat,
+        ];
+        let mut denials = Vec::new();
+        for reader in readers {
+            for path in DENIAL_PATHS {
+                let denial = Denial {
+                    reader,
+                    path: path.to_owned(),
+                };
+                let message = guard_denial(&denial);
+                let source = format!("the {reader:?} denial of {path}");
+                denials.push((source, offered(&message)));
             }
         }
-        for kind in ["outline", "show NAME", "show PATH:LINE", "uses"] {
-            assert!(kinds.contains(&kind), "{relative} shows {kind}");
-        }
+        denials
+    }
+
+    #[test]
+    fn when_the_help_is_read_then_every_command_it_shows_parses() {
+        let shown = offered(HELP);
+        assert_every_command_parses("the help", &shown);
+    }
+
+    #[test]
+    fn when_the_help_is_read_then_it_shows_every_reading_command() {
+        let shown = offered(HELP);
+        assert_shows_every_reading("the help", &shown);
     }
 
     #[test]
     fn when_the_skill_is_read_then_every_command_it_shows_parses() {
-        assert_every_command_parses("claude-code/excerpt/skills/excerpt/SKILL.md", 8);
+        let shown = commands(&read(SKILL));
+        assert!(shown.len() >= 8, "{SKILL} shows its commands");
+        assert_every_command_parses(SKILL, &shown);
     }
 
     #[test]
     fn when_the_readme_is_read_then_every_command_it_shows_parses() {
-        assert_every_command_parses("README.md", 2);
+        let shown = commands(&read(README));
+        assert!(shown.len() >= 2, "{README} shows its commands");
+        assert_every_command_parses(README, &shown);
     }
 
     #[test]
     fn when_the_skill_is_read_then_it_shows_every_reading_command() {
-        assert_every_reading_command_is_shown("claude-code/excerpt/skills/excerpt/SKILL.md");
+        let shown = commands(&read(SKILL));
+        assert_shows_every_reading(SKILL, &shown);
     }
 
     #[test]
     fn when_the_readme_is_read_then_it_shows_every_reading_command() {
-        assert_every_reading_command_is_shown("README.md");
+        let shown = commands(&read(README));
+        assert_shows_every_reading(README, &shown);
+    }
+
+    #[test]
+    fn when_the_subagent_brief_is_rendered_then_every_command_it_shows_parses() {
+        let shown = offered(&subagent_brief());
+        assert_eq!(shown.len(), 4, "the subagent brief shows its commands");
+        assert_every_command_parses("the subagent brief", &shown);
+    }
+
+    #[test]
+    fn when_the_subagent_brief_is_rendered_then_it_shows_every_reading_command() {
+        let shown = offered(&subagent_brief());
+        assert_shows_every_reading("the subagent brief", &shown);
+    }
+
+    #[test]
+    fn when_a_guard_denial_is_rendered_then_every_command_it_shows_parses() {
+        for (source, shown) in denials() {
+            assert_eq!(shown.len(), 3, "{source} shows its commands");
+            assert_every_command_parses(&source, &shown);
+        }
+    }
+
+    #[test]
+    fn when_a_guard_denial_is_rendered_then_it_shows_every_reading_that_replaces_a_blocked_read() {
+        for (source, shown) in denials() {
+            let readings = readings_shown(&shown);
+            for reading in every_reading() {
+                if replaces_a_blocked_read(reading) {
+                    assert!(readings.contains(&reading), "{source} shows {reading:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn when_a_guard_denial_is_rendered_then_it_shows_no_reading_that_cannot_replace_a_blocked_read()
+    {
+        for (source, shown) in denials() {
+            let readings = readings_shown(&shown);
+            for reading in every_reading() {
+                if !replaces_a_blocked_read(reading) {
+                    assert!(
+                        !readings.contains(&reading),
+                        "{source} shows no {reading:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
