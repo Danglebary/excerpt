@@ -17,17 +17,17 @@ pub struct Match {
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Found {
-    kept: Vec<Printing>,
+    kept: Vec<Disposition>,
     count: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Printing {
+pub enum Disposition {
     Printable(Match),
     TooLong(Match),
 }
 
-impl Printing {
+impl Disposition {
     #[must_use]
     pub const fn matched(self) -> Match {
         match self {
@@ -45,8 +45,8 @@ pub struct FileAnswers<'file> {
 impl Found {
     /// # Panics
     ///
-    /// When an answering item is not one of the file's outline, or more matches are kept
-    /// than are counted.
+    /// When an answering item is not one of the file's outline, or the kept matches are
+    /// not the first of those counted up to `KEPT_MATCHES_MAX`.
     pub fn add(&mut self, answers: &FileAnswers<'_>) -> bool {
         let FileAnswers {
             file,
@@ -67,19 +67,19 @@ impl Found {
             };
             let matched = Match { file, item: *index };
             if printable(item) {
-                self.kept.push(Printing::Printable(matched));
+                self.kept.push(Disposition::Printable(matched));
             } else {
-                self.kept.push(Printing::TooLong(matched));
+                self.kept.push(Disposition::TooLong(matched));
             }
         }
-        assert!(self.kept.len() <= self.count, "every kept match is counted");
+        assert_kept_first(&self.kept, self.count);
         kept_count > 0
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
-    Print(Vec<Printing>),
+    Print(Vec<Disposition>),
     Missing,
     Several { matches: Vec<Match>, count: usize },
     TooMany(usize),
@@ -87,7 +87,9 @@ pub enum Selection {
 
 /// # Panics
 ///
-/// When a selection prints a match `found` did not keep.
+/// When `found` keeps a match where it counts none, keeps none where it counts one, keeps
+/// other than the first of those it counts up to `KEPT_MATCHES_MAX` where it counts
+/// several, or `--all` prints a match `found` did not keep.
 #[must_use]
 pub fn select(found: Found, all: bool) -> Selection {
     let Found { kept, count } = found;
@@ -101,8 +103,9 @@ pub fn select(found: Found, all: bool) -> Selection {
             Selection::Print(kept)
         }
         count => {
+            assert_kept_first(&kept, count);
             if !all {
-                let matches: Vec<Match> = kept.into_iter().map(Printing::matched).collect();
+                let matches: Vec<Match> = kept.into_iter().map(Disposition::matched).collect();
                 return Selection::Several { matches, count };
             }
             if count > PRINTED_MATCHES_MAX {
@@ -114,9 +117,16 @@ pub fn select(found: Found, all: bool) -> Selection {
     }
 }
 
-/// Whether an item is short enough to print whole.
-#[must_use]
-pub fn printable(item: &Item) -> bool {
+fn assert_kept_first(kept: &[Disposition], count: usize) {
+    let kept_count = count.min(KEPT_MATCHES_MAX);
+    assert_eq!(
+        kept.len(),
+        kept_count,
+        "the kept matches are the first of those counted"
+    );
+}
+
+fn printable(item: &Item) -> bool {
     item.lines().count() <= ITEM_LINES_MAX
 }
 

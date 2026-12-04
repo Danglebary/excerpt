@@ -319,6 +319,39 @@ mod given_refusals {
     }
 }
 
+mod given_a_refusal_after_the_walk_started {
+    use super::*;
+
+    const REASON: &str =
+        "excerpt: the paths hold more than 20000 source files; name a narrower path\n";
+
+    #[test]
+    fn when_no_read_failed_then_it_exits_1_with_the_reason_alone() {
+        let refusal = Refusal {
+            failures: "",
+            reason: REASON,
+        };
+
+        let ending = refusal_ending(&refusal);
+
+        assert_eq!(ending, (exit_code::REFUSED, REASON.to_owned()));
+    }
+
+    #[test]
+    fn when_reads_failed_then_it_exits_3_with_the_failures_ahead_of_the_reason() {
+        let failures = "excerpt: could not read .: a: Permission denied\n";
+        let refusal = Refusal {
+            failures,
+            reason: REASON,
+        };
+
+        let ending = refusal_ending(&refusal);
+
+        let message = format!("{failures}{REASON}");
+        assert_eq!(ending, (exit_code::IO, message));
+    }
+}
+
 mod given_place_refusals {
     use super::*;
 
