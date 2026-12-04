@@ -1,5 +1,6 @@
 use std::ops::ControlFlow;
 
+use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::cli::{Place, UsageFault};
 use crate::guard::{Denial, HookInputFault, Reader, SUBAGENT_READ_LINES_MAX, shell_word};
 use crate::item::{Item, Outline};
@@ -895,11 +896,16 @@ pub struct File<'file> {
     pub entry: Entry<'file>,
 }
 
-/// What the agent reads when the hook blocks its command: the read that was blocked, and
-/// the item commands that read the same file, spelled with its path as the command wrote
-/// it.
+/// # Panics
+///
+/// When the denial names an empty path, which would render `excerpt show :LINE`, a
+/// command the grammar reads as a name.
 #[must_use]
 pub fn guard_denial(denial: &Denial) -> String {
+    assert!(
+        !denial.path.is_empty(),
+        "a denial names the file it blocked"
+    );
     let read = match denial.reader {
         Reader::SedRange => "a `sed -n` line-range read",
         Reader::AwkRange => "an `awk` line-number read",
@@ -909,35 +915,60 @@ pub fn guard_denial(denial: &Denial) -> String {
         Reader::Cat => "a `cat` read",
     };
     let path = &denial.path;
-    format!(
+    let message = format!(
         "{GUARD_DENIAL_OPENING}{read} of {path}.\n\
          Read code by item instead:\n\
          \x20 excerpt outline {path}\n\
          \x20 excerpt show NAME {path}\n\
-         `outline` lists every item in the file with the lines it spans; `show` prints the \
-         one NAME names, whole, NAME written as the outline prints it. A line no item \
-         holds, such as an import or the line a compiler error names, is read with the Read \
-         tool's offset and limit.\n"
-    )
+         \x20 excerpt show {path}:LINE\n\
+         `outline` lists every item in the file with the lines it spans; `show NAME` prints \
+         the one NAME names, whole, NAME written as the outline prints it; `show` at LINE, \
+         the line wanted, such as the first line of a blocked range, prints the item holding \
+         it. A line no item holds, such as an import, is read with the Read tool's offset \
+         and limit.\n"
+    );
+    assert!(
+        message.starts_with(GUARD_DENIAL_OPENING),
+        "a denial opens as every refusal the hook writes does"
+    );
+    assert!(message.ends_with('\n'), "a denial ends its last line");
+    message
 }
 
-/// What a subagent's context begins with, before its first prompt: the item commands, the
-/// reads the guard refuses, and the read that serves a line no item holds.
+/// # Panics
+///
+/// When the brief runs past `ADDITIONAL_CONTEXT_CHARACTERS_MAX`, where the subagent would
+/// see a preview cut short.
 #[must_use]
 pub fn subagent_brief() -> String {
     let extensions = extension_list();
-    format!(
+    assert!(
+        !extensions.is_empty(),
+        "the brief names the extensions excerpt reads"
+    );
+    let brief = format!(
         "Read Rust and TypeScript code ({extensions}) by item with excerpt:\n\
          \x20 excerpt outline PATH\n\
          \x20 excerpt show NAME [PATH]\n\
+         \x20 excerpt show PATH:LINE\n\
+         \x20 excerpt uses NAME [PATH]\n\
          `outline` lists every item in a file, or in each source file under a directory, \
-         with the lines it spans; `show` prints the one NAME names, whole, NAME written as \
-         the outline prints it. The excerpt plugin's hook refuses printing these files' \
-         lines from Bash through a `sed -n` line range, `awk` line numbers, `head`, `tail`, \
-         or `cat`, and refuses a Read of one past {SUBAGENT_READ_LINES_MAX} lines that names \
-         no offset or limit. A line no item holds, such as an import or the line a compiler \
-         error names, is read with the Read tool's offset and limit.\n"
-    )
+         with the lines it spans; `show NAME` prints the one NAME names, whole, NAME written \
+         as the outline prints it; `show PATH:LINE` prints the item holding the line, such \
+         as the line a compiler error names; `uses` prints each line using NAME beneath the \
+         item holding it, in place of `grep -n NAME`. The excerpt plugin's hook refuses \
+         printing these files' lines from Bash through a `sed -n` line range, `awk` line \
+         numbers, `head`, `tail`, or `cat`, and refuses a Read of one past \
+         {SUBAGENT_READ_LINES_MAX} lines that names no offset or limit. A line no item holds, \
+         such as an import, is read with the Read tool's offset and limit.\n"
+    );
+    let characters = brief.chars().count();
+    assert!(
+        characters <= ADDITIONAL_CONTEXT_CHARACTERS_MAX,
+        "the brief runs to {characters} characters, past what Claude Code adds whole"
+    );
+    assert!(brief.ends_with('\n'), "the brief ends its last line");
+    brief
 }
 
 #[must_use]
