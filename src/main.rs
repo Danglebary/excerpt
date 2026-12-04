@@ -17,7 +17,7 @@ use excerpt::report::{
     self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Resumed, SideBySide, UsesEnd,
     UsesPage, UsesRequest,
 };
-use excerpt::select::{self, AtLine, Found, LineQuery, Match, Selection};
+use excerpt::select::{self, AtLine, FileAnswers, Found, LineQuery, Match, Printing, Selection};
 use excerpt::uses::{self, FileUses, Search};
 use excerpt::visited::{Root, Visit, Visited};
 
@@ -697,7 +697,12 @@ fn gather(
                 text,
             }) => {
                 let file = gathered.loaded.len();
-                if gathered.found.add(file, &items) {
+                let answers = FileAnswers {
+                    file,
+                    outline: &outline.items,
+                    items: &items,
+                };
+                if gathered.found.add(&answers) {
                     gathered.loaded.push(Loaded {
                         path: source.path.clone(),
                         language: source.language,
@@ -726,8 +731,6 @@ fn gather(
     gathered
 }
 
-/// What `show` prints for a selection, and the refusal it reports, empty when there is
-/// none.
 fn render_selection(
     name: &str,
     paths: &[String],
@@ -738,17 +741,17 @@ fn render_selection(
         Selection::Print(chosen) => {
             let mut printed = Vec::new();
             let mut refusal = String::new();
-            for matched in chosen {
-                let (file, item) = resolve(loaded, matched);
-                if select::printable(item) {
-                    printed.push(report::item_text(
-                        &file.path,
-                        file.language,
-                        item,
-                        &file.text,
-                    ));
-                } else {
-                    refusal.push_str(&too_long(file, matched.item));
+            for printing in chosen {
+                match printing {
+                    Printing::Printable(matched) => {
+                        let (file, item) = resolve(loaded, matched);
+                        let text = report::item_text(&file.path, file.language, item, &file.text);
+                        printed.push(text);
+                    }
+                    Printing::TooLong(matched) => {
+                        let (file, _) = resolve(loaded, matched);
+                        refusal.push_str(&too_long(file, matched.item));
+                    }
                 }
             }
             (printed.join("\n"), refusal)

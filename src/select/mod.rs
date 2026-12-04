@@ -15,23 +15,44 @@ pub struct Match {
     pub item: usize,
 }
 
-/// The items answering a name in the files read, in walk order: the first
-/// `KEPT_MATCHES_MAX` of them, and the count of every one.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Found {
-    kept: Vec<Match>,
+    kept: Vec<Printing>,
     count: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Printing {
+    Printable(Match),
+    TooLong(Match),
+}
+
+impl Printing {
+    #[must_use]
+    pub const fn matched(self) -> Match {
+        match self {
+            Self::Printable(matched) | Self::TooLong(matched) => matched,
+        }
+    }
+}
+
+pub struct FileAnswers<'file> {
+    pub file: usize,
+    pub outline: &'file [Item],
+    pub items: &'file [usize],
+}
+
 impl Found {
-    /// Counts `items`, the answering items of one more file, and keeps as many of them
-    /// as there is room for, each a match in `file`. Returns whether any was kept, which
-    /// is whether a selection may print from the file.
-    ///
     /// # Panics
     ///
-    /// When more matches are kept than are counted.
-    pub fn add(&mut self, file: usize, items: &[usize]) -> bool {
+    /// When an answering item is not one of the file's outline, or more matches are kept
+    /// than are counted.
+    pub fn add(&mut self, answers: &FileAnswers<'_>) -> bool {
+        let FileAnswers {
+            file,
+            outline,
+            items,
+        } = *answers;
         let Some(count) = self.count.checked_add(items.len()) else {
             unreachable!("a count of matches fits in a usize");
         };
@@ -40,46 +61,49 @@ impl Found {
             unreachable!("the kept matches stay within their bound");
         };
         let kept_count = items.len().min(room);
-        for item in items.iter().take(kept_count) {
-            self.kept.push(Match { file, item: *item });
+        for index in items.iter().take(kept_count) {
+            let Some(item) = outline.get(*index) else {
+                unreachable!("an answering item is one of its file's outline");
+            };
+            let matched = Match { file, item: *index };
+            if printable(item) {
+                self.kept.push(Printing::Printable(matched));
+            } else {
+                self.kept.push(Printing::TooLong(matched));
+            }
         }
         assert!(self.kept.len() <= self.count, "every kept match is counted");
         kept_count > 0
     }
 }
 
-/// What `show` does with the matches it found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
-    Print(Vec<Match>),
+    Print(Vec<Printing>),
     Missing,
-    /// More than one item answers and the reader asked for one: the matches kept, and the
-    /// count of every one.
-    Several {
-        matches: Vec<Match>,
-        count: usize,
-    },
-    /// More items answer than `--all` prints; the count of them.
+    Several { matches: Vec<Match>, count: usize },
     TooMany(usize),
 }
 
-/// What `show` does with the matches `found` holds, `--all` given or not.
-///
 /// # Panics
 ///
-/// When `--all` prints a match `found` did not keep.
+/// When a selection prints a match `found` did not keep.
 #[must_use]
 pub fn select(found: Found, all: bool) -> Selection {
     let Found { kept, count } = found;
     match count {
-        0 => Selection::Missing,
-        1 => Selection::Print(kept),
+        0 => {
+            assert!(kept.is_empty(), "no match is kept where none is counted");
+            Selection::Missing
+        }
+        1 => {
+            assert_eq!(kept.len(), 1, "the one match a selection prints is kept");
+            Selection::Print(kept)
+        }
         count => {
             if !all {
-                return Selection::Several {
-                    matches: kept,
-                    count,
-                };
+                let matches: Vec<Match> = kept.into_iter().map(Printing::matched).collect();
+                return Selection::Several { matches, count };
             }
             if count > PRINTED_MATCHES_MAX {
                 return Selection::TooMany(count);
