@@ -3,11 +3,13 @@ use std::ops::ControlFlow;
 use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::cli::{Place, UsageFault};
 use crate::exit_code;
-use crate::guard::{Denial, HookInputFault, Reader, SUBAGENT_READ_LINES_MAX, shell_word};
-use crate::item::{Item, Outline};
+use crate::guard::{Denial, HookInputFault, Reader, Rewrite, SUBAGENT_READ_LINES_MAX, shell_word};
+use crate::item::{Item, Lines, Outline};
 use crate::language::{EXTENSIONS, Language};
 use crate::query::QueryFault;
-use crate::select::{ITEM_LINES_MAX, KEPT_MATCHES_MAX, PRINTED_MATCHES_MAX};
+use crate::select::{
+    AtLine, ITEM_LINES_MAX, KEPT_MATCHES_MAX, LineQuery, PRINTED_MATCHES_MAX, Reached, at_line,
+};
 use crate::uses::{Enclosing, Extent, Name, USE_LINE_BYTES_MAX, UseLine, Uses};
 
 /// The most items one outline lists before counting the rest.
@@ -25,6 +27,9 @@ const OUTLINE_INDENT: &str = "  ";
 const LINE_NUMBER_WIDTH: usize = 6;
 /// What every refusal the hook writes opens with, ahead of the read it blocked.
 pub const GUARD_DENIAL_OPENING: &str = "excerpt guard: blocked ";
+/// The characters kept for the line counting the replacements a rewrite does not list,
+/// `  and N more`: its words and the longest number.
+const REWRITE_COUNT_CHARACTERS_MAX: usize = 32;
 
 pub const HELP: &str = "\
 excerpt: print a source file's outline, one of its items whole by name or by line, or
@@ -41,11 +46,18 @@ Usage:
       absent; the refusal lists them. --all prints every match, up to 20.
   excerpt show PATH:LINE
   excerpt show PATH:LINE:COLUMN
-  excerpt show PATH:FIRST-LAST
       Print the innermost item holding the line, whole, the way show NAME prints it: the
-      place a compiler error or a stack trace names. A column is ignored, and a range
-      is read from its first line. Refused when no item holds the line, such as an
-      import, or when the line is past the file's end.
+      place a compiler error or a stack trace names. A column is ignored. Refused when no
+      item holds the line, such as an import, or when the line is past the file's end.
+  excerpt show PATH:FIRST-LAST
+  excerpt show PATH:FIRST-
+  excerpt show PATH:-COUNT
+      Print the items holding the lines from FIRST to LAST, from FIRST to the file's end,
+      or the file's last COUNT, each whole, up to 20 items and 1,000 lines. An item with
+      members, such as a class, is printed whole where the range covers it, and by the
+      members the range reaches where it does not. What is not printed is named after the
+      items: such a class, the items past the bounds, and the lines no item holds, such as
+      imports.
   excerpt uses NAME [PATH...] [--after PATH:LINE]
       Print each line that uses NAME, numbered, beneath the innermost item holding it,
       or beneath the file's path where no item does. A use is NAME as code, matched
@@ -56,10 +68,14 @@ Usage:
       prints 100 of them and counts the rest. NAME takes no kind. Refused when no line
       uses NAME. PATH defaults to the working directory.
   excerpt guard
-      The Claude Code hook the plugin runs before each Bash and Read call. Reads the
-      hook's input on stdin and blocks printing lines of a file excerpt reads through a
-      `sed -n` line range, `awk` line numbers, `head`, `tail`, or `cat`, or a subagent's
-      whole-file Read of a long one, offering outline and show in its place.
+      The Claude Code hook the plugin runs before each Bash, Monitor, and Read call.
+      Reads the hook's input on stdin. Where a Bash command prints lines of a file
+      excerpt reads through a `sed -n` line range, `awk` line numbers, `head`, `tail`,
+      or `cat`, it prints the JSON that runs the command with each such read replaced by
+      show or outline, or blocks the command where one of them has no exact replacement
+      or the command holds more than common programs and plain or quoted arguments.
+      It blocks a Monitor's command holding one, and a subagent's whole-file Read of a
+      long file.
   excerpt brief
       The Claude Code hook the plugin runs as each subagent starts. Prints the JSON that
       adds the rule on reading code by item to the subagent's context.
@@ -75,15 +91,15 @@ Reads .rs, .ts, .mts, .cts, and .tsx. A directory is walked as git sees it: igno
 and hidden files are skipped, and a file two paths share is read once.
 
 Exit status:
-  0  printed
+  0  printed; for a range, also where no item holds its lines
   1  refused: no item answers, several do, one is too long to print, no item holds the
      line, no line uses the name or none past the --after line, the walk does not reach
      the --after file, or a named file is in a language excerpt does not read
   2  the arguments are malformed
   3  reading a path failed; what was printed may be incomplete
-guard speaks Claude Code's hook codes instead: 0 lets the command run, 2 blocks it,
-and 1 reports a hook input it cannot read without blocking the command. brief exits 0
-once its JSON is printed.
+guard speaks Claude Code's hook codes instead: 0 lets the command run, as it stands or
+as the JSON it prints rewrites it, 2 blocks it, and 1 reports a hook input it cannot
+read without blocking the command. brief exits 0 once its JSON is printed.
 ";
 
 /// One item's line in an outline or a refusal: `src/plan.rs:104-180 fn plan`.
@@ -772,6 +788,134 @@ pub fn side_by_side(refusal: &SideBySide<'_>) -> String {
     joined(&rendered)
 }
 
+/// What `show` prints for a range: the file it is of, and what the range reaches in it.
+pub struct RangeView<'view> {
+    pub path: &'view str,
+    pub language: Language,
+    pub items: &'view [Item],
+    pub text: &'view str,
+    pub reached: &'view Reached,
+}
+
+/// The items a range prints, each under its header, and then a note on each part of the
+/// range they leave out.
+#[must_use]
+pub fn range_text(view: &RangeView<'_>) -> String {
+    let RangeView {
+        path,
+        language,
+        items,
+        text,
+        reached,
+    } = *view;
+    let item_at = |index: &usize| {
+        let Some(item) = items.get(*index) else {
+            unreachable!("an item a range reaches is one of its file's outline");
+        };
+        item
+    };
+    let headers = |indices: &[usize]| -> Vec<String> {
+        indices
+            .iter()
+            .map(|index| header(path, language, item_at(index)))
+            .collect()
+    };
+    let mut parts: Vec<String> = reached
+        .printed
+        .iter()
+        .map(|index| item_text(path, language, item_at(index), text))
+        .collect();
+    // An item too long to print, or one a member shares the first line of, is not what
+    // `show` prints at that line.
+    let is_shown_at_its_first_line = |index: &usize| {
+        let query = LineQuery {
+            items,
+            text,
+            line: item_at(index).lines().first(),
+        };
+        at_line(&query) == AtLine::Printable(*index)
+    };
+    let (shown, unshown): (Vec<usize>, Vec<usize>) = reached
+        .in_part
+        .iter()
+        .partition(|index| is_shown_at_its_first_line(index));
+    let in_part = [
+        (shown, "; `show` at its first line prints it"),
+        (unshown, ""),
+    ];
+    for (indices, where_shown) in in_part {
+        if indices.is_empty() {
+            continue;
+        }
+        let mut note = vec![format!(
+            "(not printed whole, only the members of it the range reaches{where_shown}:"
+        )];
+        note.extend(listed(&headers(&indices), indices.len()));
+        parts.push(closed(&note));
+    }
+    if !reached.left_out.is_empty() {
+        let mut note = vec![format!(
+            "(left out past the {PRINTED_MATCHES_MAX} items and {ITEM_LINES_MAX} lines a range prints:"
+        )];
+        note.extend(listed(&headers(&reached.left_out), reached.left_out.len()));
+        parts.push(closed(&note));
+    }
+    if !reached.unheld.is_empty() {
+        let lines = line_list(&reached.unheld);
+        parts.push(format!(
+            "(no item holds {lines} of {path}; the Read tool's offset and limit read them)\n"
+        ));
+    }
+    if parts.is_empty() {
+        return format!("(the range holds only blank lines of {path})\n");
+    }
+    parts.join("\n")
+}
+
+/// Lines ended by a newline each, the last closing the note the first opened.
+fn closed(lines: &[String]) -> String {
+    let note = lines.join("\n");
+    format!("{note})\n")
+}
+
+/// `line 8`, or `lines 1-3, 8, and 12-14`: up to `LISTED_MATCHES_MAX` runs and a count of
+/// the rest.
+fn line_list(runs: &[Lines]) -> String {
+    let mut listed: Vec<String> = runs
+        .iter()
+        .take(LISTED_MATCHES_MAX)
+        .map(|run| {
+            if run.count() == 1 {
+                run.first().to_string()
+            } else {
+                format!("{}-{}", run.first(), run.last())
+            }
+        })
+        .collect();
+    let Some(unlisted) = runs.len().checked_sub(listed.len()) else {
+        unreachable!("no more runs are listed than there are");
+    };
+    if unlisted > 0 {
+        let noun = noun_for(unlisted, "run", "runs");
+        listed.push(format!("{unlisted} more {noun} of lines"));
+    }
+    let line_count: usize = runs.iter().map(|run| run.count()).sum();
+    let noun = noun_for(line_count, "line", "lines");
+    match listed.as_slice() {
+        [] => unreachable!("a list of lines names at least one"),
+        [only] => format!("{noun} {only}"),
+        [first, second] => format!("{noun} {first} and {second}"),
+        [rest @ .., last] => format!("{noun} {}, and {last}", rest.join(", ")),
+    }
+}
+
+/// What `show` prints for a range past the end of a file of `line_count` lines.
+#[must_use]
+pub fn range_past_end(path: &str, line_count: usize) -> String {
+    let noun = noun_for(line_count, "line", "lines");
+    format!("(the range starts past the end of {path}, which holds {line_count} {noun})\n")
+}
+
 #[must_use]
 pub fn not_a_source_file(path: &str) -> String {
     format!(
@@ -850,6 +994,9 @@ pub fn usage_fault(fault: &UsageFault) -> String {
         }
         UsageFault::PlaceLine(word) => {
             format!("`{word}` names no line of a file; lines are numbered from 1")
+        }
+        UsageFault::PlaceRange(word) => {
+            format!("`{word}` names a range that ends before it starts")
         }
         UsageFault::MissingUsesName => "uses needs the name whose uses to find".to_owned(),
         UsageFault::AfterValueMissing => {
@@ -944,17 +1091,60 @@ pub fn guard_denial(denial: &Denial) -> String {
          \x20 excerpt outline {path}\n\
          \x20 excerpt show NAME {path}\n\
          \x20 excerpt show {path}:LINE\n\
+         \x20 excerpt show {path}:FIRST-LAST\n\
          `outline` lists every item in the file with the lines it spans; `show NAME` prints \
-         the one NAME names, whole, NAME written as the outline prints it; `show` at LINE, \
-         the line wanted, such as the first line of a blocked range, prints the item holding \
-         it. A line no item holds, such as an import, is read with the Read tool's offset \
-         and limit.\n"
+         the one NAME names, whole, NAME written as the outline prints it; `show` at LINE \
+         prints the item holding that line, and at FIRST-LAST, such as a blocked range, the \
+         items holding those lines. A line no item holds, such as an import, is read with \
+         the Read tool's offset and limit.\n"
     );
     assert!(
         message.starts_with(GUARD_DENIAL_OPENING),
         "a denial opens as every refusal the hook writes does"
     );
     assert!(message.ends_with('\n'), "a denial ends its last line");
+    message
+}
+
+/// # Panics
+///
+/// When a rewrite names no replacement.
+#[must_use]
+pub fn guard_rewrite(rewrite: &Rewrite) -> String {
+    assert!(
+        !rewrite.replacements.is_empty(),
+        "a rewritten command had a read replaced"
+    );
+    let closing = "The rest of the command is as it was written. Rust and TypeScript code is \
+                   read by item: `outline` lists every item in a file with the lines it spans, \
+                   `show PATH:FIRST-LAST` prints the items holding those lines, and \
+                   `excerpt show NAME PATH` prints the one NAME names.\n";
+    let mut message = String::from("excerpt guard replaced a read in this command:\n");
+    let mut listed_count: usize = 0;
+    for replacement in &rewrite.replacements {
+        let line = format!("  `{}` with `{}`\n", replacement.read, replacement.excerpt);
+        let characters = [message.as_str(), &line, closing]
+            .iter()
+            .map(|part| part.chars().count())
+            .fold(REWRITE_COUNT_CHARACTERS_MAX, add);
+        if characters > ADDITIONAL_CONTEXT_CHARACTERS_MAX {
+            break;
+        }
+        message.push_str(&line);
+        listed_count = add(listed_count, 1);
+    }
+    let Some(unlisted) = rewrite.replacements.len().checked_sub(listed_count) else {
+        unreachable!("no more replacements are listed than were made");
+    };
+    if unlisted > 0 {
+        let count_line = format!("  and {unlisted} more\n");
+        message.push_str(&count_line);
+    }
+    message.push_str(closing);
+    assert!(
+        message.chars().count() <= ADDITIONAL_CONTEXT_CHARACTERS_MAX,
+        "the replacements listed leave the context whole"
+    );
     message
 }
 
@@ -974,16 +1164,19 @@ pub fn subagent_brief() -> String {
          \x20 excerpt outline PATH\n\
          \x20 excerpt show NAME [PATH]\n\
          \x20 excerpt show PATH:LINE\n\
+         \x20 excerpt show PATH:FIRST-LAST\n\
          \x20 excerpt uses NAME [PATH]\n\
          `outline` lists every item in a file, or in each source file under a directory, \
          with the lines it spans; `show NAME` prints the one NAME names, whole, NAME written \
          as the outline prints it; `show PATH:LINE` prints the item holding the line, such \
-         as the line a compiler error names; `uses` prints each line using NAME beneath the \
-         item holding it, in place of `grep -n NAME`. The excerpt plugin's hook refuses \
-         printing these files' lines from Bash through a `sed -n` line range, `awk` line \
-         numbers, `head`, `tail`, or `cat`, and refuses a Read of one past \
-         {SUBAGENT_READ_LINES_MAX} lines that names no offset or limit. A line no item holds, \
-         such as an import, is read with the Read tool's offset and limit.\n"
+         as the line a compiler error names, and `show PATH:FIRST-LAST` the items holding \
+         those lines; `uses` prints each line using NAME beneath the item holding it, in \
+         place of `grep -n NAME`. The excerpt plugin's hook replaces printing these files' \
+         lines from Bash through a `sed -n` line range, `awk` line numbers, `head`, `tail`, \
+         or `cat` with the `show` or `outline` that answers it, and refuses the whole command \
+         where a pipe, a pattern, a variable, or a heredoc leaves it none. It refuses a Read \
+         of one past {SUBAGENT_READ_LINES_MAX} lines that names no offset or limit. A line no \
+         item holds, such as an import, is read with the Read tool's offset and limit.\n"
     );
     let characters = brief.chars().count();
     assert!(

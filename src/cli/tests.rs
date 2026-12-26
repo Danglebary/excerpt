@@ -129,10 +129,57 @@ mod given_a_place {
     }
 
     #[test]
-    fn when_parsed_as_a_line_range_then_its_first_line_is_shown() {
+    fn when_parsed_as_a_line_range_then_the_range_is_shown() {
+        let rows = [
+            ("a.rs:5-7", LineRange::Between(Lines::new(5, 7))),
+            ("a.rs:5-5", LineRange::Between(Lines::new(5, 5))),
+            ("a.rs:5-", LineRange::From(5)),
+            ("a.rs:-7", LineRange::Last(7)),
+        ];
+        for (word, range) in rows {
+            let expected = Command::ShowRange(RangePlace {
+                path: "a.rs".to_owned(),
+                range,
+            });
+            assert_eq!(parsed(&["show", word]), Ok(expected), "{word}");
+            assert_eq!(word, format!("a.rs:{range}"));
+        }
+    }
+
+    #[test]
+    fn when_parsed_as_a_range_that_ends_before_it_starts_then_it_is_refused() {
         assert_eq!(
-            parsed(&["show", "src/plan.rs:5-7"]),
-            Ok(place("src/plan.rs", 5))
+            parsed(&["show", "a.rs:7-5"]),
+            Err(UsageFault::PlaceRange("a.rs:7-5".to_owned()))
+        );
+    }
+
+    #[test]
+    fn when_parsed_as_a_range_naming_no_line_then_it_is_refused() {
+        let words = [
+            "a.rs:0-5",
+            "a.rs:0-",
+            "a.rs:-0",
+            "a.rs:5-99999999999999999999",
+        ];
+        for word in words {
+            assert_eq!(
+                parsed(&["show", word]),
+                Err(UsageFault::PlaceLine(word.to_owned())),
+                "{word}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_parsed_as_a_range_with_a_path_or_all_beside_it_then_it_is_refused() {
+        assert_eq!(
+            parsed(&["show", "a.rs:5-7", "src"]),
+            Err(UsageFault::PlaceAndPath("src".to_owned()))
+        );
+        assert_eq!(
+            parsed(&["show", "--all", "a.rs:5-7"]),
+            Err(UsageFault::PlaceAndAll)
         );
     }
 
@@ -154,11 +201,12 @@ mod given_a_place {
             "Cursor::new",
             "plan.rs:",
             "plan.rs:six",
-            "plan.rs:5-",
-            "plan.rs:-7",
+            "plan.rs:-",
+            "plan.rs:5-x",
             "plan.rs:5-7-9",
             "plan.rs:+6",
             ":6",
+            ":5-7",
         ];
         for word in words {
             assert_eq!(parsed(&["show", word]), Ok(name(word)), "{word}");

@@ -445,8 +445,7 @@ mod given_a_guard_denial {
     }
 
     #[test]
-    fn when_rendered_then_it_names_the_read_and_offers_outline_show_and_show_at_a_line_on_its_path()
-    {
+    fn when_rendered_then_it_names_the_read_and_offers_each_command_that_replaces_it_on_its_path() {
         let message = guard_denial(&denial(Reader::SedRange, "'my plan.rs'"));
 
         assert_eq!(
@@ -456,11 +455,12 @@ mod given_a_guard_denial {
              \x20 excerpt outline 'my plan.rs'\n\
              \x20 excerpt show NAME 'my plan.rs'\n\
              \x20 excerpt show 'my plan.rs':LINE\n\
+             \x20 excerpt show 'my plan.rs':FIRST-LAST\n\
              `outline` lists every item in the file with the lines it spans; `show NAME` \
              prints the one NAME names, whole, NAME written as the outline prints it; `show` \
-             at LINE, the line wanted, such as the first line of a blocked range, prints the \
-             item holding it. A line no item holds, such as an import, is read with the Read \
-             tool's offset and limit.\n"
+             at LINE prints the item holding that line, and at FIRST-LAST, such as a blocked \
+             range, the items holding those lines. A line no item holds, such as an import, \
+             is read with the Read tool's offset and limit.\n"
         );
     }
 
@@ -621,6 +621,16 @@ mod given_a_usage_fault {
     }
 
     #[test]
+    fn when_a_range_ends_before_it_starts_then_the_message_says_so() {
+        let message = usage_fault(&UsageFault::PlaceRange("a.rs:7-5".to_owned()));
+
+        assert!(
+            message.contains("`a.rs:7-5` names a range that ends before it starts"),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn when_uses_is_given_no_name_then_the_message_asks_for_one() {
         assert_eq!(
             usage_fault(&UsageFault::MissingUsesName),
@@ -653,6 +663,173 @@ mod given_a_usage_fault {
     }
 }
 
+mod given_a_rewrite {
+    use super::*;
+    use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
+    use crate::guard::Replacement;
+
+    fn rewrite(count: usize) -> Rewrite {
+        let replacement = Replacement {
+            read: "sed -n 1,5p a.rs".to_owned(),
+            excerpt: "excerpt show a.rs:1-5".to_owned(),
+        };
+        Rewrite {
+            command: "ls; excerpt show a.rs:1-5".to_owned(),
+            replacements: vec![replacement; count],
+        }
+    }
+
+    #[test]
+    fn when_rendered_then_it_names_each_read_and_what_replaced_it() {
+        assert_eq!(
+            guard_rewrite(&rewrite(1)),
+            "excerpt guard replaced a read in this command:\n\
+             \x20 `sed -n 1,5p a.rs` with `excerpt show a.rs:1-5`\n\
+             The rest of the command is as it was written. Rust and TypeScript code is read \
+             by item: `outline` lists every item in a file with the lines it spans, `show \
+             PATH:FIRST-LAST` prints the items holding those lines, and `excerpt show NAME \
+             PATH` prints the one NAME names.\n"
+        );
+    }
+
+    #[test]
+    fn when_rendered_naming_more_than_the_context_holds_then_the_rest_are_counted() {
+        let count = 1_000;
+
+        let message = guard_rewrite(&rewrite(count));
+
+        assert!(message.chars().count() <= ADDITIONAL_CONTEXT_CHARACTERS_MAX);
+        let listed_count = message.matches("  `sed -n").count();
+        let unlisted = count.checked_sub(listed_count).unwrap();
+        assert!(
+            message.contains(&format!("\n  and {unlisted} more\n")),
+            "{message}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a rewritten command had a read replaced")]
+    fn when_rendered_naming_no_replacement_then_it_crashes() {
+        let _ = guard_rewrite(&rewrite(0));
+    }
+}
+
+mod given_a_range {
+    use super::*;
+
+    const TEXT: &str = "use a;\nuse b;\n\nimpl P {\n    // note\n    fn f() {}\n}\n\nm!();\n";
+
+    fn rendered(reached: &Reached) -> String {
+        let outline = crate::item::outline(Language::Rust, TEXT);
+        range_text(&RangeView {
+            path: "a.rs",
+            language: Language::Rust,
+            items: &outline.items,
+            text: TEXT,
+            reached,
+        })
+    }
+
+    #[test]
+    fn when_rendered_then_its_items_come_first_and_then_what_it_leaves_out() {
+        let reached = Reached {
+            printed: vec![1],
+            in_part: vec![0],
+            left_out: Vec::new(),
+            unheld: vec![Lines::new(1, 2), Lines::new(9, 9)],
+        };
+
+        assert_eq!(
+            rendered(&reached),
+            "a.rs:5-6 fn P::f\n     5\t    // note\n     6\t    fn f() {}\n\n\
+             (not printed whole, only the members of it the range reaches; `show` at its first line prints it:\n\
+             \x20 a.rs:4-7 impl P)\n\n\
+             (no item holds lines 1-2 and 9 of a.rs; the Read tool's offset and limit read them)\n"
+        );
+    }
+
+    #[test]
+    fn when_a_container_s_first_line_does_not_print_it_then_the_note_does_not_say_so() {
+        let filler = "    // note\n".repeat(ITEM_LINES_MAX);
+        let rows = [
+            format!("impl P {{\n{filler}    fn f() {{}}\n}}\n"),
+            "impl P { fn f() {} }\n".to_owned(),
+        ];
+        for text in rows {
+            let outline = crate::item::outline(Language::Rust, &text);
+            let printed = range_text(&RangeView {
+                path: "a.rs",
+                language: Language::Rust,
+                items: &outline.items,
+                text: &text,
+                reached: &Reached {
+                    in_part: vec![0],
+                    ..Reached::default()
+                },
+            });
+
+            let last = text.lines().count();
+            assert_eq!(
+                printed,
+                format!(
+                    "(not printed whole, only the members of it the range reaches:\n  a.rs:1-{last} impl P)\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn when_items_are_past_its_bounds_then_they_are_listed() {
+        let reached = Reached {
+            left_out: vec![1],
+            ..Reached::default()
+        };
+
+        assert_eq!(
+            rendered(&reached),
+            "(left out past the 20 items and 1000 lines a range prints:\n  a.rs:5-6 fn P::f)\n"
+        );
+    }
+
+    #[test]
+    fn when_it_reaches_nothing_then_it_says_its_lines_are_blank() {
+        assert_eq!(
+            rendered(&Reached::default()),
+            "(the range holds only blank lines of a.rs)\n"
+        );
+    }
+
+    #[test]
+    fn when_it_starts_past_the_file_s_end_then_the_line_count_is_named() {
+        assert_eq!(
+            range_past_end("a.rs", 9),
+            "(the range starts past the end of a.rs, which holds 9 lines)\n"
+        );
+    }
+
+    #[test]
+    fn when_no_item_holds_many_runs_of_lines_then_the_runs_past_the_bound_are_counted() {
+        let unheld: Vec<Lines> = (0..LISTED_MATCHES_MAX + 3)
+            .map(|run| Lines::new(run * 2 + 1, run * 2 + 1))
+            .collect();
+        let reached = Reached {
+            unheld,
+            ..Reached::default()
+        };
+
+        let message = rendered(&reached);
+
+        assert!(
+            message.starts_with("(no item holds lines 1, 3, 5, "),
+            "{message}"
+        );
+        assert!(
+            message.contains(", 39, and 3 more runs of lines of a.rs;"),
+            "{message}"
+        );
+    }
+}
+
 mod given_the_subagent_brief {
     use super::*;
     use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
@@ -666,16 +843,20 @@ mod given_the_subagent_brief {
              \x20 excerpt outline PATH\n\
              \x20 excerpt show NAME [PATH]\n\
              \x20 excerpt show PATH:LINE\n\
+             \x20 excerpt show PATH:FIRST-LAST\n\
              \x20 excerpt uses NAME [PATH]\n\
              `outline` lists every item in a file, or in each source file under a directory, \
              with the lines it spans; `show NAME` prints the one NAME names, whole, NAME \
              written as the outline prints it; `show PATH:LINE` prints the item holding the \
-             line, such as the line a compiler error names; `uses` prints each line using NAME \
-             beneath the item holding it, in place of `grep -n NAME`. The excerpt plugin's \
-             hook refuses printing these files' lines from Bash through a `sed -n` line range, \
-             `awk` line numbers, `head`, `tail`, or `cat`, and refuses a Read of one past \
-             {SUBAGENT_READ_LINES_MAX} lines that names no offset or limit. A line no item \
-             holds, such as an import, is read with the Read tool's offset and limit.\n"
+             line, such as the line a compiler error names, and `show PATH:FIRST-LAST` the \
+             items holding those lines; `uses` prints each line using NAME beneath the item \
+             holding it, in place of `grep -n NAME`. The excerpt plugin's hook replaces \
+             printing these files' lines from Bash through a `sed -n` line range, `awk` line \
+             numbers, `head`, `tail`, or `cat` with the `show` or `outline` that answers it, \
+             and refuses the whole command where a pipe, a pattern, a variable, or a heredoc \
+             leaves it none. It refuses a Read of one past {SUBAGENT_READ_LINES_MAX} lines \
+             that names no offset or limit. A line no item holds, such as an import, is read \
+             with the Read tool's offset and limit.\n"
         );
         assert_eq!(brief, expected);
     }

@@ -1,9 +1,9 @@
 {
-  "description": "Blocks a Bash command that prints lines of a Rust or TypeScript file through a sed -n line range, awk line numbers, head, tail, or cat, and a subagent's Read of such a file past 300 lines naming no offset or limit, and hands the agent the excerpt outline and show commands for that file in its place. As each subagent starts, adds the rule on reading those files by item to its context.",
+  "description": "Replaces each read in a Bash command that prints lines of a Rust or TypeScript file through a sed -n line range, awk line numbers, head, tail, or cat with the excerpt command that answers it, and blocks the command where a read has no replacement. Blocks a Monitor's command that holds such a read. Blocks a subagent's Read of such a file past 300 lines naming no offset or limit. A block hands the agent the excerpt outline and show commands for that file. As each subagent starts, adds the rule on reading those files by item to its context.",
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|Read",
+        "matcher": "Bash|Monitor|Read",
         "hooks": [
           {
             "type": "command",

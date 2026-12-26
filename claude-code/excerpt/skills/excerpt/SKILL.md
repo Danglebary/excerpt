@@ -1,6 +1,6 @@
 ---
 name: excerpt
-description: Read Rust and TypeScript code by item with `excerpt` instead of `grep -n` followed by `sed -n A,Bp`, `head`, or `cat`. Use whenever you would read a function, method, struct, enum, trait, impl, class, interface, or module from a .rs, .ts, or .tsx file, find which file defines an item, survey what a file or directory declares, read the code at a line a compiler error names, or find where a name is used instead of `grep -n NAME` - `excerpt outline PATH` lists every item with the lines it spans, `excerpt show NAME [PATH]` prints one whole, its doc comments and attributes included, every line numbered, `excerpt show PATH:LINE` prints the item holding that line, and `excerpt uses NAME [PATH]` prints each line using the name beneath the item holding it.
+description: Read Rust and TypeScript code by item with `excerpt` instead of `grep -n` followed by `sed -n A,Bp`, `head`, or `cat`. Use whenever you would read a function, method, struct, enum, trait, impl, class, interface, or module from a .rs, .ts, or .tsx file, find which file defines an item, survey what a file or directory declares, read the code at a line a compiler error names, or find where a name is used instead of `grep -n NAME` - `excerpt outline PATH` lists every item with the lines it spans, `excerpt show NAME [PATH]` prints one whole, its doc comments and attributes included, every line numbered, `excerpt show PATH:LINE` prints the item holding that line, `excerpt show PATH:FIRST-LAST` the items holding those lines, and `excerpt uses NAME [PATH]` prints each line using the name beneath the item holding it.
 ---
 
 # Reading code with excerpt
@@ -9,7 +9,9 @@ description: Read Rust and TypeScript code by item with `excerpt` instead of `gr
 
 Reach for it whenever the thing to read is a declaration in a `.rs`, `.ts`, `.mts`, `.cts`, or `.tsx` file, or the uses of a name declared there. Search for other text stays with `rg`, and a file that is not code, such as Markdown, TOML, or JSON, stays with the Read tool.
 
-The plugin's hook blocks printing lines of these files from Bash through a `sed -n` line range, `awk` line numbers, `head`, `tail`, or `cat`, and blocks a subagent's Read of one past 300 lines that names no `offset` or `limit`; its refusal names the `outline` and `show` commands for the file. The line a compiler error names is read with `excerpt show PATH:LINE`, and a line that belongs to no item, such as an import, with the Read tool's offset and limit.
+The plugin's hook acts on a Bash command that prints lines of these files through a `sed -n` line range, `awk` line numbers, `head`, `tail`, or `cat`. Where the read is spelled out and prints to the terminal, in a command of common programs with plain or quoted arguments, the hook replaces it and runs the rest as written: `cat a.ts` runs as `excerpt outline a.ts`, and `sed -n 10,50p a.ts` as `excerpt show a.ts:10-50`, with a note beside the result naming what was replaced. Where it is piped, bounded by a pattern, or names its file through a glob, or where the command also holds anything past plain programs and arguments, such as a variable, an assignment, a substitution, a heredoc, a comment, or a loop, the whole command is blocked. A file named through a variable, as in `cat "$f.ts"`, is not judged. A Monitor's command that holds such a read is blocked, never replaced. A subagent's Read of one past 300 lines that names no `offset` or `limit` is blocked too, and either refusal names the `outline` and `show` commands for the file. Write the excerpt command yourself: `show NAME` prints the item you want, where a guessed range prints whichever items it touches.
+
+The line a compiler error names is read with `excerpt show PATH:LINE`, and a line that belongs to no item, such as an import, with the Read tool's offset and limit.
 
 ## Survey: outline
 
@@ -49,10 +51,19 @@ The path defaults to the working directory, so `excerpt show plan` searches the 
 ```bash
 excerpt show src/plan/mod.rs:252
 excerpt show src/plan/mod.rs:252:17
-excerpt show src/plan/mod.rs:252-254
 ```
 
-Prints the innermost item holding the line, whole, the way `show NAME` prints it. Pass the place a compiler error, a stack trace, or a test failure names, as it names it: a column is ignored, and a range is read from its first line. Neither a path after the place nor `--all` is taken.
+Prints the innermost item holding the line, whole, the way `show NAME` prints it. Pass the place a compiler error, a stack trace, or a test failure names, as it names it: a column is ignored. Neither a path after the place nor `--all` is taken.
+
+## Read the items in a range: show PATH:FIRST-LAST
+
+```bash
+excerpt show src/plan/mod.rs:240-300
+excerpt show src/plan/mod.rs:240-
+excerpt show src/plan/mod.rs:-20
+```
+
+Prints each item holding a line of the range, whole, up to 20 items and 1,000 lines. `240-` runs to the file's end, and `-20` is its last 20 lines. An item with members, such as a class or an impl, is printed whole where the range covers it; elsewhere the members the range reaches are printed instead. After the items it names what it left out: such a class, the items past the bounds, and the lines no item holds, such as imports. A range that reaches no item prints that and exits 0.
 
 ## Find uses: uses
 

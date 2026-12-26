@@ -4,7 +4,12 @@ use std::path::Path;
 
 use tree_sitter::{Node, Parser, Tree, TreeCursor};
 
+use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::language::Language;
+
+mod rewrite;
+
+pub use rewrite::{Replacement, Rewrite};
 
 /// The most bytes of hook input the shell reads. A Bash command carrying a heredoc that
 /// creates a large file fits under it; an input past it is a non-blocking error.
@@ -14,10 +19,15 @@ pub const HOOK_INPUT_BYTES_MAX: u64 = 4_194_304;
 /// `limit`; a longer file is read by item.
 pub const SUBAGENT_READ_LINES_MAX: usize = 300;
 
-/// Whether the hook lets a command run.
+/// The event the hook's output names, which Claude Code checks against the one it fired.
+const PRE_TOOL_USE_EVENT: &str = "PreToolUse";
+
+/// Whether the hook lets a command run as it stands, runs it with its reads of code
+/// replaced, or blocks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
+    Rewrite(Rewrite),
     Deny(Denial),
 }
 
@@ -58,9 +68,19 @@ pub enum Reader {
 /// What a `PreToolUse` hook input carries for the verdict.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HookInput {
-    Bash(String),
+    Bash(BashCall),
+    /// The shell command a Monitor call watches.
+    Monitor(String),
     Read(ReadCall),
     OtherTool,
+}
+
+/// A Bash call as the hook judges it: its command, and the whole tool input the command
+/// came in, which a rewritten call hands back with every other field as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BashCall {
+    pub command: String,
+    pub tool_input: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A Read call as the hook judges it: the file it names, how much of it, and who makes it.
@@ -119,11 +139,13 @@ const NULL_DEVICE: &str = "/dev/null";
 /// Reads the tool and what the verdict judges of it from a `PreToolUse` hook's stdin.
 ///
 /// The input's shape is `{"tool_name": "Bash", "tool_input": {"command": "..."}, ...}`
-/// for a Bash call and `{"tool_name": "Read", "tool_input": {"file_path": "...",
-/// "offset": 10, "limit": 50}, ...}` for a Read, `offset` and `limit` optional. Inside a
-/// subagent the input carries `agent_id`; the main thread's carries none, and carries
-/// `agent_type` under `--agent`.
-/// <https://code.claude.com/docs/en/hooks> — checked 2026-10-30
+/// for a Bash call, the same under `Monitor` for a Monitor call, whose `command` is
+/// absent where it watches a WebSocket, and `{"tool_name": "Read", "tool_input":
+/// {"file_path": "...", "offset": 10, "limit": 50}, ...}` for a Read, `offset` and
+/// `limit` optional. Inside a subagent the input carries `agent_id`; the main thread's
+/// carries none, and carries `agent_type` under `--agent`.
+/// <https://code.claude.com/docs/en/hooks> and
+/// <https://code.claude.com/docs/en/tools-reference#monitor-tool> — checked 2026-12-25
 ///
 /// # Errors
 ///
@@ -136,21 +158,93 @@ pub fn hook_input(input: &[u8]) -> Result<HookInput, HookInputFault> {
         return Err(HookInputFault::NoToolName);
     };
     match tool {
-        "Bash" => bash_command(&value).map(HookInput::Bash),
+        "Bash" => bash_call(&value).map(HookInput::Bash),
+        "Monitor" => Ok(monitor_call(&value)),
         "Read" => read_call(&value).map(HookInput::Read),
         _ => Ok(HookInput::OtherTool),
     }
 }
 
-/// The command a Bash call's input carries.
-fn bash_command(value: &serde_json::Value) -> Result<String, HookInputFault> {
+/// The command a Monitor call runs; a call naming none watches a WebSocket.
+fn monitor_call(value: &serde_json::Value) -> HookInput {
     let command = value
         .get("tool_input")
-        .and_then(|tool_input| tool_input.get("command"));
+        .and_then(|tool_input| tool_input.get("command"))
+        .and_then(serde_json::Value::as_str);
+    match command {
+        Some(command) => HookInput::Monitor(command.to_owned()),
+        None => HookInput::OtherTool,
+    }
+}
+
+/// The command a Bash call's input carries, beside the input.
+fn bash_call(value: &serde_json::Value) -> Result<BashCall, HookInputFault> {
+    let Some(tool_input) = value
+        .get("tool_input")
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Err(HookInputFault::NoCommand);
+    };
+    let command = tool_input.get("command");
     match command.and_then(serde_json::Value::as_str) {
-        Some(command) => Ok(command.to_owned()),
+        Some(command) => Ok(BashCall {
+            command: command.to_owned(),
+            tool_input: tool_input.clone(),
+        }),
         None => Err(HookInputFault::NoCommand),
     }
+}
+
+/// A Bash call the hook rewrites, and the context telling the model what it replaced.
+pub struct RewrittenCall<'call> {
+    pub call: &'call BashCall,
+    pub rewrite: &'call Rewrite,
+    pub context: &'call str,
+}
+
+/// The hook's stdout for a rewritten call.
+///
+/// The output is `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":
+/// {...},"additionalContext":"..."}}` on one line, which Claude Code reads on exit 0.
+/// `updatedInput` replaces the tool's whole input, so it carries every field of the call's
+/// own. No `permissionDecision` is named: Claude Code evaluates its permission rules
+/// against the updated input, and an `allow` would skip the prompt they ask for.
+/// <https://code.claude.com/docs/en/hooks#pretooluse-decision-control> — checked
+/// 2026-12-25
+///
+/// # Panics
+///
+/// When `context` is longer than `ADDITIONAL_CONTEXT_CHARACTERS_MAX`, where the model
+/// would see a preview cut short.
+#[must_use]
+pub fn hook_output(rewritten: &RewrittenCall<'_>) -> String {
+    let RewrittenCall {
+        call,
+        rewrite,
+        context,
+    } = *rewritten;
+    let characters = context.chars().count();
+    assert!(
+        characters <= ADDITIONAL_CONTEXT_CHARACTERS_MAX,
+        "the context runs to {characters} characters, past what Claude Code adds whole"
+    );
+    let mut updated_input = call.tool_input.clone();
+    let command = serde_json::Value::from(rewrite.command.as_str());
+    let replaced = updated_input.insert("command".to_owned(), command);
+    assert!(
+        replaced.is_some(),
+        "a rewritten command takes the place of the call's own"
+    );
+    let output = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": PRE_TOOL_USE_EVENT,
+            "updatedInput": updated_input,
+            "additionalContext": context,
+        }
+    });
+    let line = output.to_string();
+    assert!(!line.contains('\n'), "the output is one line of JSON");
+    format!("{line}\n")
 }
 
 /// The file a Read call's input names, how much of it, and whether a subagent makes it.
@@ -189,6 +283,9 @@ pub fn read_span(tool_input: &serde_json::Value) -> ReadSpan {
     }
 }
 
+/// Judges a Bash command: rewritten where every read the hook blocks in it has an excerpt
+/// command to stand in its place, and otherwise refused naming the first.
+///
 /// # Panics
 ///
 /// When the compiled-in shell grammar is one this tree-sitter version cannot load, which
@@ -201,14 +298,65 @@ pub fn verdict(command: &str) -> Verdict {
         text: command,
         node_count,
     };
-    let walked = for_each_command(&tree, |node| match judge(&document, node) {
-        Some(denial) => ControlFlow::Break(denial),
-        None => ControlFlow::Continue(()),
+    let BlockedReads { first, reads } = blocked_reads(&document, &tree);
+    let Some(denial) = first else {
+        return Verdict::Allow;
+    };
+    let blocked = rewrite::Blocked {
+        root: tree.root_node(),
+        reads: &reads,
+    };
+    match rewrite::rewrite(&document, &blocked) {
+        Some(rewrite) => Verdict::Rewrite(rewrite),
+        None => Verdict::Deny(denial),
+    }
+}
+
+/// The first read the hook blocks in a command that is refused and never rewritten, as a
+/// Monitor's is; none where the command runs as it stands.
+///
+/// # Panics
+///
+/// When the compiled-in shell grammar is one this tree-sitter version cannot load, which
+/// the crate's tests would have caught.
+#[must_use]
+pub fn refusal(command: &str) -> Option<Denial> {
+    let tree = parse(command);
+    let node_count = tree.root_node().descendant_count();
+    let document = Document {
+        text: command,
+        node_count,
+    };
+    blocked_reads(&document, &tree).first
+}
+
+/// The reads the hook blocks in a command, in document order, and what a refusal says of
+/// the first.
+struct BlockedReads<'tree> {
+    first: Option<Denial>,
+    reads: Vec<Node<'tree>>,
+}
+
+fn blocked_reads<'tree>(document: &Document<'_>, tree: &'tree Tree) -> BlockedReads<'tree> {
+    let mut first = None;
+    let mut reads = Vec::new();
+    let walked = for_each_command(tree, |node| {
+        if let Some(denial) = judge(document, node) {
+            first.get_or_insert(denial);
+            reads.push(node);
+        }
+        ControlFlow::<Infallible>::Continue(())
     });
     match walked {
-        ControlFlow::Break(denial) => Verdict::Deny(denial),
-        ControlFlow::Continue(()) => Verdict::Allow,
+        ControlFlow::Continue(()) => {}
+        ControlFlow::Break(never) => match never {},
     }
+    assert_eq!(
+        first.is_some(),
+        !reads.is_empty(),
+        "a refusal names a read the hook blocks"
+    );
+    BlockedReads { first, reads }
 }
 
 /// # Panics

@@ -6,18 +6,23 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use excerpt::brief;
-use excerpt::cli::{self, Command, Place};
+use excerpt::cli::{self, Command, Place, RangePlace};
 use excerpt::exit_code;
-use excerpt::guard::{self, HOOK_INPUT_BYTES_MAX, HookInput, ReadCall, ReadScreen, Verdict};
+use excerpt::guard::{
+    self, BashCall, Denial, HOOK_INPUT_BYTES_MAX, HookInput, ReadCall, ReadScreen, RewrittenCall,
+    Verdict,
+};
 use excerpt::item::{self, Outline};
 use excerpt::language::Language;
 use excerpt::parallel::{self, ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use excerpt::query::{self, Answer};
 use excerpt::report::{
-    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Refusal, Resumed, SideBySide,
-    UsesEnd, UsesPage, UsesRequest,
+    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, RangeView, Refusal, Resumed,
+    SideBySide, UsesEnd, UsesPage, UsesRequest,
 };
-use excerpt::select::{self, AtLine, Disposition, FileAnswers, Found, LineQuery, Match, Selection};
+use excerpt::select::{
+    self, AtLine, AtRange, Disposition, FileAnswers, Found, LineQuery, Match, RangeQuery, Selection,
+};
 use excerpt::uses::{self, FileUses, Search};
 use excerpt::visited::{Root, Visit, Visited};
 
@@ -46,6 +51,7 @@ fn main() -> ExitCode {
         Ok(Command::Outline { paths }) => run_outline(&paths),
         Ok(Command::Show { name, all, paths }) => run_show(&name, all, &paths),
         Ok(Command::ShowPlace(place)) => run_show_place(&place),
+        Ok(Command::ShowRange(place)) => run_show_range(&place),
         Ok(Command::Uses { name, after, paths }) => run_uses(&UsesCall {
             name: &name,
             after: after.as_ref(),
@@ -265,9 +271,9 @@ fn read_bounded(source: impl Read, bytes_max: u64) -> io::Result<Bounded> {
     Ok(Bounded::Bytes(buffer))
 }
 
-/// The Claude Code hook: judges the Bash or Read call on stdin and exits with the code the
-/// hook contract gives the verdict. An input it cannot use is reported without blocking,
-/// so a change in what Claude Code sends never stops every call.
+/// The Claude Code hook: judges the Bash, Monitor, or Read call on stdin and exits with the
+/// code the hook contract gives the verdict. An input it cannot use is reported without
+/// blocking, so a change in what Claude Code sends never stops every call.
 fn run_guard() -> u8 {
     let input = match read_bounded(io::stdin().lock(), HOOK_INPUT_BYTES_MAX) {
         Ok(Bounded::Bytes(input)) => input,
@@ -280,16 +286,39 @@ fn run_guard() -> u8 {
             return emit("", &message, exit_code::HOOK_ERROR);
         }
     };
-    let verdict = match guard::hook_input(&input) {
-        Ok(HookInput::Bash(command)) => guard::verdict(&command),
-        Ok(HookInput::Read(call)) => judge_read(&call),
-        Ok(HookInput::OtherTool) => return exit_code::SUCCESS,
-        Err(fault) => return emit("", &report::hook_input_fault(&fault), exit_code::HOOK_ERROR),
-    };
-    match verdict {
-        Verdict::Allow => exit_code::SUCCESS,
-        Verdict::Deny(denial) => emit("", &report::guard_denial(&denial), exit_code::HOOK_BLOCK),
+    match guard::hook_input(&input) {
+        Ok(HookInput::Bash(call)) => run_bash_guard(&call),
+        Ok(HookInput::Monitor(command)) => match guard::refusal(&command) {
+            Some(denial) => block(&denial),
+            None => exit_code::SUCCESS,
+        },
+        Ok(HookInput::Read(call)) => match judge_read(&call) {
+            Verdict::Deny(denial) => block(&denial),
+            Verdict::Allow | Verdict::Rewrite(_) => exit_code::SUCCESS,
+        },
+        Ok(HookInput::OtherTool) => exit_code::SUCCESS,
+        Err(fault) => emit("", &report::hook_input_fault(&fault), exit_code::HOOK_ERROR),
     }
+}
+
+fn run_bash_guard(call: &BashCall) -> u8 {
+    match guard::verdict(&call.command) {
+        Verdict::Allow => exit_code::SUCCESS,
+        Verdict::Rewrite(rewrite) => {
+            let context = report::guard_rewrite(&rewrite);
+            let output = guard::hook_output(&RewrittenCall {
+                call,
+                rewrite: &rewrite,
+                context: &context,
+            });
+            emit(&output, "", exit_code::SUCCESS)
+        }
+        Verdict::Deny(denial) => block(&denial),
+    }
+}
+
+fn block(denial: &Denial) -> u8 {
+    emit("", &report::guard_denial(denial), exit_code::HOOK_BLOCK)
 }
 
 /// The Claude Code `SubagentStart` hook: prints the context every subagent starts with.
@@ -577,25 +606,30 @@ fn run_uses(call: &UsesCall<'_>) -> u8 {
     emit(&printed, &notes, code)
 }
 
-fn run_show_place(place: &Place) -> u8 {
-    let metadata = match fs::metadata(&place.path) {
-        Ok(metadata) => metadata,
-        Err(error) => {
-            let message = report::read_failure(&place.path, &error.to_string());
-            return emit("", &message, exit_code::IO);
-        }
+/// The one file a place names, loaded, or the note that says why its text is not read.
+enum Placed {
+    Loaded(Loaded),
+    Skipped(String),
+}
+
+/// Loads the file at `path`, or gives the exit code and message of a path that is no file
+/// excerpt reads or cannot be read.
+fn load_place(path: &str) -> Result<Placed, (u8, String)> {
+    let failed = |error: &io::Error| {
+        let message = report::read_failure(path, &error.to_string());
+        (exit_code::IO, message)
     };
+    let metadata = fs::metadata(path).map_err(|error| failed(&error))?;
     let language = if metadata.is_file() {
-        Language::of_path(Path::new(&place.path))
+        Language::of_path(Path::new(path))
     } else {
         None
     };
     let Some(language) = language else {
-        let message = report::not_a_source_file(&place.path);
-        return emit("", &message, exit_code::REFUSED);
+        return Err((exit_code::REFUSED, report::not_a_source_file(path)));
     };
     let source = Source {
-        path: place.path.clone(),
+        path: path.to_owned(),
         language,
     };
     let load = |source: &Source, text: String| Loaded {
@@ -604,20 +638,46 @@ fn run_show_place(place: &Place) -> u8 {
         outline: item::outline(source.language, &text),
         text,
     };
-    let loaded = match use_source(&source, &load) {
-        Sourced::Used(loaded) => loaded,
-        Sourced::TooLarge(bytes) => {
-            let message = report::skipped(&place.path, &too_large(bytes));
-            return emit("", &message, exit_code::REFUSED);
-        }
-        Sourced::NotText => {
-            let message = report::skipped(&place.path, &Entry::NotText);
-            return emit("", &message, exit_code::REFUSED);
-        }
-        Sourced::Failed(error) => {
-            let message = report::read_failure(&place.path, &error.to_string());
-            return emit("", &message, exit_code::IO);
-        }
+    match use_source(&source, &load) {
+        Sourced::Used(loaded) => Ok(Placed::Loaded(loaded)),
+        Sourced::TooLarge(bytes) => Ok(Placed::Skipped(report::skipped(path, &too_large(bytes)))),
+        Sourced::NotText => Ok(Placed::Skipped(report::skipped(path, &Entry::NotText))),
+        Sourced::Failed(error) => Err(failed(&error)),
+    }
+}
+
+/// Prints the items holding a range's lines, and exits 0 wherever the file is there to
+/// read, whatever the range holds, as the `sed`, `head`, or `tail` it stands in for does.
+fn run_show_range(place: &RangePlace) -> u8 {
+    let loaded = match load_place(&place.path) {
+        Ok(Placed::Loaded(loaded)) => loaded,
+        Ok(Placed::Skipped(note)) => return emit(&note, "", exit_code::SUCCESS),
+        Err((code, message)) => return emit("", &message, code),
+    };
+    let items = &loaded.outline.items;
+    let query = RangeQuery {
+        items,
+        text: &loaded.text,
+        range: place.range,
+    };
+    let printed = match select::at_range(&query) {
+        AtRange::PastEnd { line_count } => report::range_past_end(&place.path, line_count),
+        AtRange::Reached(reached) => report::range_text(&RangeView {
+            path: &loaded.path,
+            language: loaded.language,
+            items,
+            text: &loaded.text,
+            reached: &reached,
+        }),
+    };
+    emit(&printed, "", exit_code::SUCCESS)
+}
+
+fn run_show_place(place: &Place) -> u8 {
+    let loaded = match load_place(&place.path) {
+        Ok(Placed::Loaded(loaded)) => loaded,
+        Ok(Placed::Skipped(note)) => return emit("", &note, exit_code::REFUSED),
+        Err((code, message)) => return emit("", &message, code),
     };
     let (printed, refusal) = render_place(place, &loaded);
     let code = if refusal.is_empty() {
