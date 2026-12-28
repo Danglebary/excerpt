@@ -55,10 +55,17 @@ enum Joint {
     Pipe,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Expansion {
+    None,
+    Files,
+    FilesOrOptions,
+}
+
 pub(super) struct PlainCommand {
     pub(super) span: Range<usize>,
     pub(super) words: Vec<String>,
-    pub(super) is_spelled_out: bool,
+    pub(super) expansion: Expansion,
     pub(super) prints_to_the_terminal: bool,
     pub(super) overwrites_a_file: bool,
 }
@@ -99,6 +106,10 @@ fn is_read_alike(document: &Document<'_>, root: Node<'_>, commands: &[PlainComma
 }
 
 impl PlainCommand {
+    pub(super) fn is_spelled_out(&self) -> bool {
+        self.expansion == Expansion::None
+    }
+
     fn is_node(&self, node: Node<'_>, source: &str) -> bool {
         let Some(parsed) = words(node, source) else {
             return false;
@@ -117,6 +128,19 @@ struct Redirect {
 struct PlainWord {
     value: String,
     is_glob: bool,
+}
+
+impl PlainWord {
+    fn expansion(&self) -> Expansion {
+        if !self.is_glob {
+            return Expansion::None;
+        }
+        if self.value.starts_with([GLOB, '-']) {
+            Expansion::FilesOrOptions
+        } else {
+            Expansion::Files
+        }
+    }
 }
 
 struct Scanner<'t> {
@@ -162,7 +186,7 @@ impl<'t> Scanner<'t> {
         let mut command = PlainCommand {
             span: start..self.position(),
             words: vec![program.to_owned()],
-            is_spelled_out: true,
+            expansion: Expansion::None,
             prints_to_the_terminal: true,
             overwrites_a_file: false,
         };
@@ -183,8 +207,8 @@ impl<'t> Scanner<'t> {
                 return None;
             }
             let word = self.word()?;
+            command.expansion = command.expansion.max(word.expansion());
             command.words.push(word.value);
-            command.is_spelled_out &= !word.is_glob;
             command.span.end = self.position();
         }
         None
@@ -226,9 +250,6 @@ impl<'t> Scanner<'t> {
     }
 
     fn word(&mut self) -> Option<PlainWord> {
-        if self.rest.starts_with('=') {
-            return None;
-        }
         let mut value = String::new();
         let mut is_glob = false;
         let before = self.rest;
@@ -245,6 +266,11 @@ impl<'t> Scanner<'t> {
                 let bare = self.take_while(|character| is_plain(character) || character == GLOB);
                 if bare.is_empty() {
                     return None;
+                }
+                if value.is_empty() {
+                    if bare.starts_with('=') {
+                        return None;
+                    }
                 }
                 value.push_str(bare);
                 is_glob |= bare.contains(GLOB);
@@ -302,7 +328,7 @@ fn prints_its_words(command: &PlainCommand) -> bool {
     if words.next().is_none_or(|program| program != "printf") {
         return true;
     }
-    let Some(format) = words.next().filter(|_| command.is_spelled_out) else {
+    let Some(format) = words.next().filter(|_| command.is_spelled_out()) else {
         return false;
     };
     let conversions = format.replace("%%", "");

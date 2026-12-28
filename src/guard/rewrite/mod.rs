@@ -90,7 +90,7 @@ fn preserves_files_from(commands: &[PlainCommand], reads: &[Node<'_>]) -> bool {
 }
 
 fn replacement(read: &PlainCommand) -> Option<String> {
-    let is_replaceable = read.is_spelled_out && read.prints_to_the_terminal;
+    let is_replaceable = read.is_spelled_out() && read.prints_to_the_terminal;
     if !is_replaceable {
         return None;
     }

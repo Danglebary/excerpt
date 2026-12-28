@@ -1,5 +1,5 @@
 use super::super::{is_line_number_program, is_option, prints_line_ranges};
-use super::plain::PlainCommand;
+use super::plain::{Expansion, PlainCommand};
 
 const READERS: [&str; 37] = [
     "basename", "cat", "cd", "cmp", "column", "comm", "cut", "date", "df", "diff", "dirname", "du",
@@ -21,6 +21,12 @@ pub(super) fn preserves_files(command: &PlainCommand) -> bool {
     let Some((program, arguments)) = words.split_first() else {
         unreachable!("a command names the program it runs");
     };
+    if READERS.contains(program) {
+        return true;
+    }
+    if command.expansion == Expansion::FilesOrOptions {
+        return false;
+    }
     match *program {
         "awk" | "gawk" | "mawk" | "nawk" => arguments
             .first()
@@ -29,7 +35,7 @@ pub(super) fn preserves_files(command: &PlainCommand) -> bool {
         "git" => git_preserves_files(arguments),
         "rg" => holds_none_led_by(arguments, &RIPGREP_PROGRAMS),
         "sed" | "gsed" => sed_preserves_files(arguments),
-        program => READERS.contains(&program),
+        _ => false,
     }
 }
 

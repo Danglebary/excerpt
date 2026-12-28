@@ -630,6 +630,8 @@ mod given_a_command_outside_the_forms_a_rewrite_accepts {
             "echo {a,b}; cat a.ts",
             "ls ~; cat a.ts",
             "echo =ls; cat a.ts",
+            "echo ''=ls; cat a.ts",
+            "echo \"\"=ls; cat a.ts",
             "git show HEAD^; cat a.ts",
             "echo hi!; cat a.ts",
             "echo é; cat a.ts",
@@ -908,6 +910,29 @@ mod given_a_step_after_a_read {
             "cat a.ts; rg --pre x plan",
             "cat a.ts; rg --pre=x plan",
             "cat a.ts; rg --hostname-bin=x plan",
+        ]);
+    }
+
+    #[test]
+    fn when_a_glob_can_expand_to_an_option_that_changes_files_then_the_command_is_refused() {
+        assert_refused(&[
+            "cat a.ts; sed -n 1,5p *",
+            "cat a.ts; sed -n 1,5p ''*",
+            "cat a.ts; find *",
+            "cat a.ts; find . -d*",
+            "cat a.ts; rg plan *",
+            "cat a.ts; git log *",
+        ]);
+    }
+
+    #[test]
+    fn when_a_glob_can_only_expand_to_files_then_the_read_is_replaced() {
+        assert_rewritten(&[
+            (
+                "cat a.ts; rg plan docs/*.md",
+                "excerpt outline a.ts; rg plan docs/*.md",
+            ),
+            ("cat a.ts; wc -l *", "excerpt outline a.ts; wc -l *"),
         ]);
     }
 
