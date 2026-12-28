@@ -584,6 +584,18 @@ static_assert!(true);
     }
 
     #[test]
+    fn when_it_is_the_lines_of_a_container_sharing_one_with_its_member_then_it_prints_the_container()
+     {
+        assert_eq!(
+            at("impl P { fn f() {} }\n", between(Lines::new(1, 1))),
+            AtRange::Reached(Reached {
+                printed: vec![0],
+                ..Reached::default()
+            })
+        );
+    }
+
+    #[test]
     fn when_it_starts_past_the_file_s_end_then_the_line_count_is_named() {
         let past = AtRange::PastEnd { line_count: 1 };
         assert_eq!(at("fn a() {}\n", between(Lines::new(2, 3))), past);

@@ -742,40 +742,10 @@ mod given_a_range {
         assert_eq!(
             rendered(&reached),
             "a.rs:5-6 fn P::f\n     5\t    // note\n     6\t    fn f() {}\n\n\
-             (not printed whole, only the members of it the range reaches; `show` at its first line prints it:\n\
+             (not printed whole, only the members the range reaches; `show` at the lines listed prints an item of up to 1000 lines, and the Read tool's offset and limit read a longer one:\n\
              \x20 a.rs:4-7 impl P)\n\n\
              (no item holds lines 1-2 and 9 of a.rs; the Read tool's offset and limit read them)\n"
         );
-    }
-
-    #[test]
-    fn when_a_container_s_first_line_does_not_print_it_then_the_note_does_not_say_so() {
-        let filler = "    // note\n".repeat(ITEM_LINES_MAX);
-        let rows = [
-            format!("impl P {{\n{filler}    fn f() {{}}\n}}\n"),
-            "impl P { fn f() {} }\n".to_owned(),
-        ];
-        for text in rows {
-            let outline = crate::item::outline(Language::Rust, &text);
-            let printed = range_text(&RangeView {
-                path: "a.rs",
-                language: Language::Rust,
-                items: &outline.items,
-                text: &text,
-                reached: &Reached {
-                    in_part: vec![0],
-                    ..Reached::default()
-                },
-            });
-
-            let last = text.lines().count();
-            assert_eq!(
-                printed,
-                format!(
-                    "(not printed whole, only the members of it the range reaches:\n  a.rs:1-{last} impl P)\n"
-                )
-            );
-        }
     }
 
     #[test]
@@ -787,7 +757,7 @@ mod given_a_range {
 
         assert_eq!(
             rendered(&reached),
-            "(left out past the 20 items and 1000 lines a range prints:\n  a.rs:5-6 fn P::f)\n"
+            "(left out past the 20 items and 1000 lines a range prints; `show` at the lines listed prints an item of up to 1000 lines, and the Read tool's offset and limit read a longer one:\n  a.rs:5-6 fn P::f)\n"
         );
     }
 

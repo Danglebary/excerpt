@@ -7,9 +7,7 @@ use crate::guard::{Denial, HookInputFault, Reader, Rewrite, SUBAGENT_READ_LINES_
 use crate::item::{Item, Lines, Outline};
 use crate::language::{EXTENSIONS, Language};
 use crate::query::QueryFault;
-use crate::select::{
-    AtLine, ITEM_LINES_MAX, KEPT_MATCHES_MAX, LineQuery, PRINTED_MATCHES_MAX, Reached, at_line,
-};
+use crate::select::{ITEM_LINES_MAX, KEPT_MATCHES_MAX, PRINTED_MATCHES_MAX, Reached};
 use crate::uses::{Enclosing, Extent, Name, USE_LINE_BYTES_MAX, UseLine, Uses};
 
 /// The most items one outline lists before counting the rest.
@@ -826,40 +824,15 @@ pub fn range_text(view: &RangeView<'_>) -> String {
         .iter()
         .map(|index| item_text(path, language, item_at(index), text))
         .collect();
-    // An item too long to print, or one a member shares the first line of, is not what
-    // `show` prints at that line.
-    let is_shown_at_its_first_line = |index: &usize| {
-        let query = LineQuery {
-            items,
-            text,
-            line: item_at(index).lines().first(),
-        };
-        at_line(&query) == AtLine::Printable(*index)
-    };
-    let (shown, unshown): (Vec<usize>, Vec<usize>) = reached
-        .in_part
-        .iter()
-        .partition(|index| is_shown_at_its_first_line(index));
-    let in_part = [
-        (shown, "; `show` at its first line prints it"),
-        (unshown, ""),
-    ];
-    for (indices, where_shown) in in_part {
-        if indices.is_empty() {
-            continue;
-        }
-        let mut note = vec![format!(
-            "(not printed whole, only the members of it the range reaches{where_shown}:"
-        )];
-        note.extend(listed(&headers(&indices), indices.len()));
-        parts.push(closed(&note));
+    if !reached.in_part.is_empty() {
+        let opening = "not printed whole, only the members the range reaches";
+        parts.push(unprinted_note(opening, &headers(&reached.in_part)));
     }
     if !reached.left_out.is_empty() {
-        let mut note = vec![format!(
-            "(left out past the {PRINTED_MATCHES_MAX} items and {ITEM_LINES_MAX} lines a range prints:"
-        )];
-        note.extend(listed(&headers(&reached.left_out), reached.left_out.len()));
-        parts.push(closed(&note));
+        let opening = format!(
+            "left out past the {PRINTED_MATCHES_MAX} items and {ITEM_LINES_MAX} lines a range prints"
+        );
+        parts.push(unprinted_note(&opening, &headers(&reached.left_out)));
     }
     if !reached.unheld.is_empty() {
         let lines = line_list(&reached.unheld);
@@ -873,8 +846,13 @@ pub fn range_text(view: &RangeView<'_>) -> String {
     parts.join("\n")
 }
 
-/// Lines ended by a newline each, the last closing the note the first opened.
-fn closed(lines: &[String]) -> String {
+fn unprinted_note(opening: &str, headers: &[String]) -> String {
+    assert!(!headers.is_empty(), "a note lists at least one item");
+    let mut lines = vec![format!(
+        "({opening}; `show` at the lines listed prints an item of up to {ITEM_LINES_MAX} lines, \
+         and the Read tool's offset and limit read a longer one:"
+    )];
+    lines.extend(listed(headers, headers.len()));
     let note = lines.join("\n");
     format!("{note})\n")
 }
