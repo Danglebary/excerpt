@@ -116,7 +116,7 @@ fn store(scratch: &Scratch) {
                 "m2",
                 "t2",
                 "Bash",
-                &json!({ "command": "head -3 src/plan.rs" }),
+                &json!({ "command": "head -3 src/plan.rs | sort" }),
             ),
             result("t2", "fn plan() {}", false),
             call(
@@ -221,7 +221,7 @@ mod given_a_store {
             stdout,
             "then\tnow\tcalls\n\
              passed\tdenied: head\t1\n\
-             refused\tdenied: cat\t1\n\
+             refused\trewritten\t1\n\
              \n\
              session_refusals\tsessions\tcalls\n\
              none\t0\t0\n\

@@ -21,11 +21,12 @@ mod support {
         commands
     }
 
-    const NUMBER_PLACEHOLDER_EXAMPLES: [(&str, &str); 4] = [
+    const NUMBER_PLACEHOLDER_EXAMPLES: [(&str, &str); 5] = [
         ("LINE", "12"),
         ("COLUMN", "5"),
         ("FIRST", "12"),
         ("LAST", "14"),
+        ("COUNT", "20"),
     ];
 
     pub fn offered(text: &str) -> Vec<Vec<String>> {
@@ -79,22 +80,44 @@ mod given_the_plugin_manifest {
     }
 }
 
+mod given_the_plugin_s_hooks {
+    use super::support::read;
+
+    #[test]
+    fn when_read_then_the_guard_is_matched_on_each_tool_it_judges_by_name() {
+        let hooks: serde_json::Value =
+            serde_json::from_str(&read("claude-code/excerpt/hooks/hooks.json")).unwrap();
+
+        let guarded = &hooks["hooks"]["PreToolUse"][0];
+        assert_eq!(guarded["hooks"][0]["command"], "excerpt guard");
+        assert_eq!(guarded["matcher"], "Bash|Monitor|Read");
+    }
+}
+
 mod given_the_documents {
     use super::support::{commands, offered, read};
     use excerpt::cli::{Command, parse_arguments};
-    use excerpt::guard::{Denial, Reader};
+    use excerpt::guard::{Denial, Reader, Verdict, verdict};
     use excerpt::report::{HELP, guard_denial, subagent_brief};
 
     const SKILL: &str = "claude-code/excerpt/skills/excerpt/SKILL.md";
     const README: &str = "README.md";
     const READINGS_MAX: usize = 16;
     const DENIAL_PATHS: [&str; 2] = ["src/plan.rs", "'my plan.rs'"];
+    const README_VERDICTS: [(&str, &str); 5] = [
+        ("cat dir.ts || echo fallback", "rewrite"),
+        ("cat \"$f.ts\"", "allow"),
+        ("cat a.ts \"$f\"", "deny"),
+        ("cat a.ts && rm a.ts", "deny"),
+        ("cat src/*.rs", "deny"),
+    ];
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Reading {
         Outline,
         ShowName,
         ShowPlace,
+        ShowRange,
         Uses,
     }
 
@@ -103,6 +126,7 @@ mod given_the_documents {
             Command::Outline { .. } => Some(Reading::Outline),
             Command::Show { .. } => Some(Reading::ShowName),
             Command::ShowPlace(_) => Some(Reading::ShowPlace),
+            Command::ShowRange(_) => Some(Reading::ShowRange),
             Command::Uses { .. } => Some(Reading::Uses),
             Command::Help | Command::Version | Command::Guard | Command::Brief => None,
         }
@@ -112,14 +136,15 @@ mod given_the_documents {
         match reading {
             Reading::Outline => Some(Reading::ShowName),
             Reading::ShowName => Some(Reading::ShowPlace),
-            Reading::ShowPlace => Some(Reading::Uses),
+            Reading::ShowPlace => Some(Reading::ShowRange),
+            Reading::ShowRange => Some(Reading::Uses),
             Reading::Uses => None,
         }
     }
 
     const fn replaces_a_blocked_read(reading: Reading) -> bool {
         match reading {
-            Reading::Outline | Reading::ShowName | Reading::ShowPlace => true,
+            Reading::Outline | Reading::ShowName | Reading::ShowPlace | Reading::ShowRange => true,
             Reading::Uses => false,
         }
     }
@@ -245,9 +270,25 @@ mod given_the_documents {
     }
 
     #[test]
+    fn when_the_readme_names_a_command_in_prose_then_the_guard_judges_it_as_the_readme_says() {
+        let readme = read(README);
+
+        for (command, expected) in README_VERDICTS {
+            let judged = match verdict(command) {
+                Verdict::Allow => "allow",
+                Verdict::Rewrite(_) => "rewrite",
+                Verdict::Deny(_) => "deny",
+            };
+
+            assert!(readme.contains(&format!("`{command}`")), "{command}");
+            assert_eq!(judged, expected, "{command}");
+        }
+    }
+
+    #[test]
     fn when_the_subagent_brief_is_rendered_then_every_command_it_shows_parses() {
         let shown = offered(&subagent_brief());
-        assert_eq!(shown.len(), 4, "the subagent brief shows its commands");
+        assert_eq!(shown.len(), 5, "the subagent brief shows its commands");
         assert_every_command_parses("the subagent brief", &shown);
     }
 
@@ -260,7 +301,7 @@ mod given_the_documents {
     #[test]
     fn when_a_guard_denial_is_rendered_then_every_command_it_shows_parses() {
         for (source, shown) in denials() {
-            assert_eq!(shown.len(), 3, "{source} shows its commands");
+            assert_eq!(shown.len(), 4, "{source} shows its commands");
             assert_every_command_parses(&source, &shown);
         }
     }

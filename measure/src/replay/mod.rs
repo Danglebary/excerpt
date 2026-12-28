@@ -88,7 +88,7 @@ impl Replay {
                 (Then::Passed, Verdict::Deny(_)) => {
                     drawn.newly_denied = one_more(drawn.newly_denied);
                 }
-                (Then::Passed, Verdict::Allow) => {}
+                (Then::Passed, Verdict::Allow | Verdict::Rewrite(_)) => {}
             }
         }
         for read in &facts.reads {
@@ -156,6 +156,7 @@ impl Replay {
 const fn now_of(verdict: &Verdict) -> &'static str {
     match verdict {
         Verdict::Allow => "allowed",
+        Verdict::Rewrite(_) => "rewritten",
         Verdict::Deny(denial) => match denial.reader {
             Reader::SedRange => "denied: sed range",
             Reader::AwkRange => "denied: awk range",

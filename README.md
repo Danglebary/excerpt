@@ -32,7 +32,15 @@ A compiler error or a stack trace names a line rather than an item. `show` takes
 excerpt show src/plan/mod.rs:252
 ```
 
-`PATH:LINE:COLUMN` and `PATH:FIRST-LAST` are taken as well; the column is ignored, and a range is read from its first line. A line no item holds, such as an import, is refused.
+`PATH:LINE:COLUMN` is taken as well, the column ignored. A line no item holds, such as an import, is refused.
+
+A range of lines, what a `sed -n` read asks for, prints each item holding one of them:
+
+```bash
+excerpt show src/plan/mod.rs:240-300
+```
+
+`PATH:FIRST-` runs to the file's end, and `PATH:-COUNT` takes its last lines. Each item is printed whole, so a range cuts no function off, up to 20 items and 1,000 lines. An item with members, such as a class or an impl, is printed whole where the range covers it; elsewhere the members the range reaches are printed instead. After the items, `show` names what it left out: such a class where the range holds lines of its own, outside its members, the items past the bounds, and the lines no item holds, such as imports, which the Read tool reads.
 
 `uses` replaces `grep -n NAME` followed by a read near each hit. It prints every line that uses the name, numbered, beneath the innermost item holding it, so each hit arrives with the item it sits in:
 
@@ -80,20 +88,34 @@ The Claude Code plugin, once the binary is on `PATH`, adds a skill that teaches 
 /plugin install excerpt@excerpt
 ```
 
-The first hook runs `excerpt guard` before every Bash and Read call. It blocks a command that prints lines of a file excerpt reads through a `sed -n` line range, `awk` line numbers, `head`, `tail`, or `cat`, and its refusal hands the agent the `outline` and `show` commands for that file. A `sed -n` range bounded by a pattern, `/fn plan/,/^}/p`, counts as a line range. Standard input, the lines a single pattern matches, output redirected to a file, and every other kind of file pass. The hook also blocks a subagent's Read of such a file past 300 lines that names no `offset` or `limit`, pointing it at the same commands; the main thread's Reads, and a subagent's Reads of shorter files or of a range, pass. Without the binary on `PATH` every Bash call reports a non-blocking hook error, which is the signal to install it.
+The first hook runs `excerpt guard` before every Bash, Monitor, and Read call. It looks for a Bash command that prints lines of a file excerpt reads through a `sed -n` line range, `awk` line numbers, `head`, `tail`, or `cat`, and replaces each such read with the excerpt command that answers it, leaving the rest of the command as written:
 
-The second hook runs `excerpt brief` as each subagent starts. It adds the `outline`, `show`, and `uses` commands and the reads the first hook refuses to the subagent's context, before its first prompt, so a subagent meets the rule before its first read.
+| Written | Run |
+| --- | --- |
+| `cat a.ts b.ts` | `excerpt outline a.ts b.ts` |
+| `sed -n 10,50p a.ts` or `awk 'NR>=10 && NR<=50' a.ts` | `excerpt show a.ts:10-50` |
+| `head -n 40 a.ts` | `excerpt show a.ts:1-40` |
+| `tail -n 20 a.ts` | `excerpt show a.ts:-20` |
+| `cd web && rg -n plan; cat a.ts` | `cd web && rg -n plan; excerpt outline a.ts` |
+
+The agent is told what was replaced beside the command's result. The hook approves nothing: Claude Code checks its permission rules against the rewritten command. A replacement succeeds where the read of a file would and fails where it would, so an `&&` or `||` after it takes the same branch; the failing code itself is excerpt's. A directory with a code file's name is the exception: in `cat dir.ts || echo fallback`, `cat` fails on the directory, where `excerpt outline dir.ts` succeeds if it holds code files, and lists them.
+
+A read is replaced only where the command spells it out: plain or quoted arguments, one range of lines given by number, one file (for `cat`, any number of code files), and output that reaches the terminal. A `sed -n` range bounded by a pattern, `/fn plan/,/^}/p`, several ranges in one script, a glob such as `cat src/*.rs`, any other flag, or a pipe blocks the whole command instead, and the refusal hands the agent the `outline` and `show` commands for that file. The rest of the command must be as plain: programs from a fixed list, such as `cd`, `echo`, `git`, and `rg`, with plain or quoted arguments, joined by `&&`, `||`, `;`, `|`, or a newline, and redirects to one file each. A step after the read must leave files as they are, since the replacement may not have shown what a later step deletes: `cat a.ts && rm a.ts` blocks, and so does any later step the hook cannot tell only reads, such as `npm test` or output sent over a file. A read beside anything else blocks: a variable, an assignment, a substitution, a heredoc, a comment, a loop or a branch, a background job, a prefix such as `sudo` or `time`, or a program off the list. A file named through a variable passes, as in `cat "$f.ts"`, because its name is unknown before the command runs; a variable beside a file spelled out, as in `cat a.ts "$f"`, blocks. Standard input, the lines a single pattern matches, output redirected to a file, and every other kind of file pass.
+
+A Monitor's command that holds such a read is always blocked, never rewritten. The hook also blocks a subagent's Read of such a file past 300 lines that names no `offset` or `limit`, pointing it at the same commands; the main thread's Reads, and a subagent's Reads of shorter files or of a range, pass. Without the binary on `PATH` every such call reports a non-blocking hook error, which is the signal to install it.
+
+The second hook runs `excerpt brief` as each subagent starts. It adds the `outline`, `show`, and `uses` commands and the reads the first hook replaces or refuses to the subagent's context, before its first prompt, so a subagent meets the rule before its first read.
 
 ## Exit status
 
 | Code | Meaning |
 | --- | --- |
-| 0 | printed |
+| 0 | printed; for a range, also where no item holds its lines |
 | 1 | refused: no item answers, several do, one is too long to print, no item holds the line, no line uses the name or none past the --after line, the walk does not reach the --after file, or a named file is in a language excerpt does not read |
 | 2 | the arguments are malformed |
 | 3 | reading a path failed; what was printed may be incomplete |
 
-`excerpt guard` speaks Claude Code's hook codes instead: 0 lets the command run, 2 blocks it, and 1 reports a hook input it cannot read without blocking the command. `excerpt brief` exits 0 once its JSON is printed.
+`excerpt guard` speaks Claude Code's hook codes instead: 0 lets the command run, as written or as the JSON on stdout rewrites it, 2 blocks it, and 1 reports a hook input it cannot read without blocking the command. `excerpt brief` exits 0 once its JSON is printed.
 
 ## Development
 

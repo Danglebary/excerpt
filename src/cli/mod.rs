@@ -1,3 +1,6 @@
+use crate::item::Lines;
+use crate::select::LineRange;
+
 /// The path read when a command names none: the working directory.
 const DEFAULT_PATH: &str = ".";
 const PLACE_SEPARATOR: char = ':';
@@ -15,6 +18,7 @@ pub enum Command {
         paths: Vec<String>,
     },
     ShowPlace(Place),
+    ShowRange(RangePlace),
     Uses {
         name: String,
         after: Option<Place>,
@@ -32,6 +36,12 @@ pub struct Place {
     pub line: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RangePlace {
+    pub path: String,
+    pub range: LineRange,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum UsageFault {
     MissingCommand,
@@ -41,6 +51,7 @@ pub enum UsageFault {
     PlaceAndPath(String),
     PlaceAndAll,
     PlaceLine(String),
+    PlaceRange(String),
     MissingUsesName,
     AfterValueMissing,
     AfterValueMalformed(String),
@@ -103,27 +114,35 @@ fn parse_show(words: &[&str]) -> Result<Command, UsageFault> {
     let Some(name) = name else {
         return Err(UsageFault::MissingName);
     };
-    match name_word(&name) {
-        NameWord::Name => Ok(Command::Show {
-            name,
-            all,
-            paths: or_working_directory(paths),
-        }),
+    let command = match name_word(&name) {
+        NameWord::Name => {
+            return Ok(Command::Show {
+                name,
+                all,
+                paths: or_working_directory(paths),
+            });
+        }
+        NameWord::NoLine => return Err(UsageFault::PlaceLine(name)),
+        NameWord::BackwardRange => return Err(UsageFault::PlaceRange(name)),
         NameWord::Place { path, line } => {
-            if let Some(path) = paths.first() {
-                return Err(UsageFault::PlaceAndPath(path.clone()));
-            }
-            if all {
-                return Err(UsageFault::PlaceAndAll);
-            }
             assert!(line >= 1, "a place's line is numbered from 1");
-            Ok(Command::ShowPlace(Place {
+            Command::ShowPlace(Place {
                 path: path.to_owned(),
                 line,
-            }))
+            })
         }
-        NameWord::NoLine => Err(UsageFault::PlaceLine(name)),
+        NameWord::Range { path, range } => Command::ShowRange(RangePlace {
+            path: path.to_owned(),
+            range,
+        }),
+    };
+    if let Some(path) = paths.first() {
+        return Err(UsageFault::PlaceAndPath(path.clone()));
     }
+    if all {
+        return Err(UsageFault::PlaceAndAll);
+    }
+    Ok(command)
 }
 
 fn parse_uses(words: &[&str]) -> Result<Command, UsageFault> {
@@ -186,38 +205,58 @@ fn after_place(value: &str) -> Option<Place> {
 enum NameWord<'word> {
     Name,
     Place { path: &'word str, line: usize },
+    Range { path: &'word str, range: LineRange },
     NoLine,
+    BackwardRange,
 }
 
 fn name_word(word: &str) -> NameWord<'_> {
     let Some((head, tail)) = word.rsplit_once(PLACE_SEPARATOR) else {
         return NameWord::Name;
     };
-    let (path, line_digits) = if is_digits(tail) {
-        match head.rsplit_once(PLACE_SEPARATOR) {
-            Some((path, line_digits)) if is_digits(line_digits) => (path, line_digits),
-            Some(_) | None => (head, tail),
-        }
-    } else {
-        match tail.split_once(RANGE_SEPARATOR) {
-            Some((first, last)) if is_digits(first) => {
-                if is_digits(last) {
-                    (head, first)
-                } else {
-                    return NameWord::Name;
-                }
-            }
-            Some(_) | None => return NameWord::Name,
-        }
+    if !is_digits(tail) {
+        return range_word(head, tail);
+    }
+    let (path, line_digits) = match head.rsplit_once(PLACE_SEPARATOR) {
+        Some((path, line_digits)) if is_digits(line_digits) => (path, line_digits),
+        Some(_) | None => (head, tail),
     };
     if path.is_empty() {
         return NameWord::Name;
     }
     assert!(is_digits(line_digits), "a place's line is digits");
-    match line_digits.parse::<usize>() {
-        Ok(0) | Err(_) => NameWord::NoLine,
-        Ok(line) => NameWord::Place { path, line },
+    match line_number(line_digits) {
+        Some(line) => NameWord::Place { path, line },
+        None => NameWord::NoLine,
     }
+}
+
+fn range_word<'word>(path: &'word str, tail: &str) -> NameWord<'word> {
+    let Some((first, last)) = tail.split_once(RANGE_SEPARATOR) else {
+        return NameWord::Name;
+    };
+    let is_range = match (first, last) {
+        ("", digits) | (digits, "") => is_digits(digits),
+        (first, last) => is_digits(first) && is_digits(last),
+    };
+    if !is_range {
+        return NameWord::Name;
+    }
+    if path.is_empty() {
+        return NameWord::Name;
+    }
+    let range = match (line_number(first), line_number(last)) {
+        (Some(first), Some(last)) if last < first => return NameWord::BackwardRange,
+        (Some(first), Some(last)) => LineRange::Between(Lines::new(first, last)),
+        (Some(first), None) if last.is_empty() => LineRange::From(first),
+        (None, Some(count)) if first.is_empty() => LineRange::Last(count),
+        _ => return NameWord::NoLine,
+    };
+    NameWord::Range { path, range }
+}
+
+fn line_number(digits: &str) -> Option<usize> {
+    digits.parse::<usize>().ok().filter(|line| *line >= 1)
 }
 
 fn is_digits(text: &str) -> bool {

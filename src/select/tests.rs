@@ -448,3 +448,226 @@ impl Plan {
         );
     }
 }
+
+mod given_a_range_of_a_file {
+    use super::*;
+    use crate::item::outline;
+    use crate::language::Language;
+    use std::fmt::Write as _;
+
+    fn at(text: &str, range: LineRange) -> AtRange {
+        let items = outline(Language::Rust, text).items;
+        let query = RangeQuery {
+            items: &items,
+            text,
+            range,
+        };
+        at_range(&query)
+    }
+
+    const fn between(lines: Lines) -> LineRange {
+        LineRange::Between(lines)
+    }
+
+    const PLAN: &str = "\
+use std::fs;
+use std::io;
+
+#[derive(Debug)]
+pub struct Plan;
+
+impl Plan {
+    // A loose note.
+
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn run(&self) {}
+}
+
+static_assert!(true);
+";
+
+    #[test]
+    fn when_read_then_each_item_it_reaches_is_printed_and_each_line_it_does_not_print_is_named() {
+        let rows: [(&str, LineRange, Reached); 8] = [
+            (
+                "a range inside one method prints the method",
+                between(Lines::new(11, 11)),
+                Reached {
+                    printed: vec![2],
+                    ..Reached::default()
+                },
+            ),
+            (
+                "a range over two methods prints both, and not their container",
+                between(Lines::new(11, 14)),
+                Reached {
+                    printed: vec![2, 3],
+                    ..Reached::default()
+                },
+            ),
+            (
+                "a range covering a container prints it once, whole",
+                between(Lines::new(7, 15)),
+                Reached {
+                    printed: vec![1],
+                    ..Reached::default()
+                },
+            ),
+            (
+                "a range over a container's own lines names it beside its members",
+                between(Lines::new(8, 11)),
+                Reached {
+                    printed: vec![2],
+                    in_part: vec![1],
+                    ..Reached::default()
+                },
+            ),
+            (
+                "a range over imports names their lines, less the blank one",
+                between(Lines::new(1, 5)),
+                Reached {
+                    printed: vec![0],
+                    unheld: vec![Lines::new(1, 2)],
+                    ..Reached::default()
+                },
+            ),
+            (
+                "a range from a line reaches the file's end",
+                LineRange::From(12),
+                Reached {
+                    printed: vec![2, 3],
+                    in_part: vec![1],
+                    unheld: vec![Lines::new(17, 17)],
+                    ..Reached::default()
+                },
+            ),
+            (
+                "a range of the last lines counts from the file's end",
+                LineRange::Last(4),
+                Reached {
+                    printed: vec![3],
+                    in_part: vec![1],
+                    unheld: vec![Lines::new(17, 17)],
+                    ..Reached::default()
+                },
+            ),
+            (
+                "a range of blank lines reaches nothing",
+                between(Lines::new(13, 13)),
+                Reached::default(),
+            ),
+        ];
+        for (behavior, range, reached) in rows {
+            assert_eq!(at(PLAN, range), AtRange::Reached(reached), "{behavior}");
+        }
+    }
+
+    #[test]
+    fn when_it_runs_past_the_file_s_end_then_it_is_read_to_the_end() {
+        assert_eq!(
+            at("fn a() {}\n", between(Lines::new(1, 40))),
+            AtRange::Reached(Reached {
+                printed: vec![0],
+                ..Reached::default()
+            })
+        );
+        assert_eq!(
+            at("fn a() {}\n", LineRange::Last(40)),
+            AtRange::Reached(Reached {
+                printed: vec![0],
+                ..Reached::default()
+            })
+        );
+    }
+
+    #[test]
+    fn when_it_is_the_lines_of_a_container_sharing_one_with_its_member_then_it_prints_the_container()
+     {
+        assert_eq!(
+            at("impl P { fn f() {} }\n", between(Lines::new(1, 1))),
+            AtRange::Reached(Reached {
+                printed: vec![0],
+                ..Reached::default()
+            })
+        );
+    }
+
+    #[test]
+    fn when_it_starts_past_the_file_s_end_then_the_line_count_is_named() {
+        let past = AtRange::PastEnd { line_count: 1 };
+        assert_eq!(at("fn a() {}\n", between(Lines::new(2, 3))), past);
+        assert_eq!(at("fn a() {}\n", LineRange::From(2)), past);
+        assert_eq!(
+            at("", LineRange::Last(1)),
+            AtRange::PastEnd { line_count: 0 }
+        );
+    }
+
+    #[test]
+    fn when_it_reaches_more_items_than_a_range_prints_then_the_rest_are_left_out() {
+        let mut text = String::new();
+        for index in 0..PRINTED_MATCHES_MAX + 2 {
+            writeln!(text, "fn f{index}() {{}}").unwrap();
+        }
+
+        assert_eq!(
+            at(&text, LineRange::From(1)),
+            AtRange::Reached(Reached {
+                printed: (0..PRINTED_MATCHES_MAX).collect(),
+                left_out: vec![PRINTED_MATCHES_MAX, PRINTED_MATCHES_MAX + 1],
+                ..Reached::default()
+            })
+        );
+    }
+
+    fn function(name: &str, body_line_count: usize) -> String {
+        let body = "    step();\n".repeat(body_line_count);
+        format!("fn {name}() {{\n{body}}}\n")
+    }
+
+    #[test]
+    fn when_its_items_hold_more_lines_than_a_range_prints_then_those_past_the_bound_are_left_out() {
+        let first = function("first", ITEM_LINES_MAX - 3);
+        let second = function("second", 0);
+        let text = format!("{first}{second}fn third() {{}}\n");
+
+        assert_eq!(
+            at(&text, LineRange::From(1)),
+            AtRange::Reached(Reached {
+                printed: vec![0, 2],
+                left_out: vec![1],
+                ..Reached::default()
+            })
+        );
+    }
+
+    #[test]
+    fn when_it_covers_a_container_longer_than_a_range_prints_then_its_members_are_printed() {
+        let blank = "\n".repeat(ITEM_LINES_MAX);
+        let text = format!("impl Huge {{\n    fn a() {{}}\n{blank}    fn b() {{}}\n}}\n");
+
+        assert_eq!(
+            at(&text, LineRange::From(1)),
+            AtRange::Reached(Reached {
+                printed: vec![1, 2],
+                in_part: vec![0],
+                ..Reached::default()
+            })
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "lines are numbered from 1")]
+    fn when_it_starts_from_line_0_then_it_crashes() {
+        let _ = at("fn a() {}\n", LineRange::From(0));
+    }
+
+    #[test]
+    #[should_panic(expected = "a range names at least one line")]
+    fn when_it_names_the_last_0_lines_then_it_crashes() {
+        let _ = at("fn a() {}\n", LineRange::Last(0));
+    }
+}

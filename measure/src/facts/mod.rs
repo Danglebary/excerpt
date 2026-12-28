@@ -493,7 +493,7 @@ fn next_of_command(command: &str) -> Next {
         Next::Show
     } else if outlines {
         Next::Outline
-    } else if let Verdict::Deny(_) = verdict(command) {
+    } else if verdict(command) != Verdict::Allow {
         Next::ShellRead
     } else if search_of(command).is_some() {
         Next::Search

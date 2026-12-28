@@ -1,9 +1,3 @@
-//! The hook's verdict over commands shaped like the ones agents ran: each row is one Bash
-//! command and the verdict it must get. The denied rows print lines of a source file the
-//! way the transcripts show agents reading code; the allowed rows read standard input or
-//! another kind of file, print by pattern, write rather than print, or only mention a
-//! reader in text, and the verdict must never block them.
-
 use super::*;
 
 /// A denial of `reader` naming `path` as the command wrote it.
@@ -43,32 +37,20 @@ mod given_a_sed_line_range_read {
     #[test]
     fn when_judged_naming_a_source_file_then_it_is_denied_naming_the_file() {
         assert_rows(&[
-            (
-                "sed -n '10,40p' src/plan.rs",
-                denied(Reader::SedRange, "src/plan.rs"),
-            ),
-            (
-                "sed -n 10,40p src/plan.rs",
-                denied(Reader::SedRange, "src/plan.rs"),
-            ),
-            ("sed -n \"1,5p\" a.ts", denied(Reader::SedRange, "a.ts")),
-            ("sed -n 12p a.tsx", denied(Reader::SedRange, "a.tsx")),
-            ("sed -n '100,$p' a.mts", denied(Reader::SedRange, "a.mts")),
-            (
-                "sed -n '1,40p;40q' a.cts",
-                denied(Reader::SedRange, "a.cts"),
-            ),
-            ("sed -n '5,+10p' a.rs", denied(Reader::SedRange, "a.rs")),
             ("sed -n 1,5p a.txt b.rs", denied(Reader::SedRange, "b.rs")),
             (
-                "sed -n '1,5p' 'my file.rs'",
+                "sed -n '1,5p;9p' src/plan.rs",
+                denied(Reader::SedRange, "src/plan.rs"),
+            ),
+            (
+                "sed -n '1,5p;9p' 'my file.rs'",
                 denied(Reader::SedRange, "'my file.rs'"),
             ),
             (
                 "/usr/bin/sed -n 1,5p a.rs",
                 denied(Reader::SedRange, "a.rs"),
             ),
-            ("gsed -n 1,5p a.rs", denied(Reader::SedRange, "a.rs")),
+            ("gsed -n '1,5p;9p' a.rs", denied(Reader::SedRange, "a.rs")),
             ("sed -n 1,5p src/*.rs", denied(Reader::SedRange, "src/*.rs")),
         ]);
     }
@@ -82,8 +64,11 @@ mod given_a_sed_line_range_read {
             ),
             ("sed -ne 1,5p a.rs", denied(Reader::SedRange, "a.rs")),
             ("sed -En 1,5p a.rs", denied(Reader::SedRange, "a.rs")),
-            ("sed --quiet 1,5p a.rs", denied(Reader::SedRange, "a.rs")),
-            ("sed --silent 1,5p a.rs", denied(Reader::SedRange, "a.rs")),
+            ("sed --quiet -e 1,5p a.rs", denied(Reader::SedRange, "a.rs")),
+            (
+                "sed --silent -e 1,5p a.rs",
+                denied(Reader::SedRange, "a.rs"),
+            ),
             (
                 "sed -n --expression=1,5p a.rs",
                 denied(Reader::SedRange, "a.rs"),
@@ -175,30 +160,26 @@ mod given_an_awk_line_number_read {
     fn when_judged_naming_a_source_file_then_it_is_denied_naming_the_file() {
         assert_rows(&[
             (
-                "awk 'NR>=30 && NR<=42' src/plan/tests.rs",
+                "awk 'NR>=30 && NR<=42' src/plan/tests.rs | head",
                 denied(Reader::AwkRange, "src/plan/tests.rs"),
             ),
-            ("awk 'NR==323' a.rs", denied(Reader::AwkRange, "a.rs")),
-            ("awk 'FNR<=40' a.ts", denied(Reader::AwkRange, "a.ts")),
-            ("awk 'NR>1' a.rs", denied(Reader::AwkRange, "a.rs")),
             (
                 "awk 'NR < 5 || NR > 90' a.rs",
                 denied(Reader::AwkRange, "a.rs"),
             ),
-            ("awk '40>=NR' a.rs", denied(Reader::AwkRange, "a.rs")),
             (
-                "awk 'NR>=10 && NR<=16 {print NR\": \"$0}' a.rs",
+                "awk 'NR>=10 || NR==5 {print NR\": \"$0}' a.rs",
                 denied(Reader::AwkRange, "a.rs"),
             ),
             (
-                "awk 'NR==5 { print; exit }' a.rs",
+                "awk 'NR>=5 { print; exit }' a.rs",
                 denied(Reader::AwkRange, "a.rs"),
             ),
             (
-                "awk 'NR<=9 {print $0}' a.rs",
+                "awk 'NR!=9 {print $0}' a.rs",
                 denied(Reader::AwkRange, "a.rs"),
             ),
-            ("gawk 'NR<=20' a.rs", denied(Reader::AwkRange, "a.rs")),
+            ("gawk 'NR!=20' a.rs", denied(Reader::AwkRange, "a.rs")),
             ("awk -F: 'NR<=20' a.rs", denied(Reader::AwkRange, "a.rs")),
             (
                 "awk -v total=0 'NR<=20' n=1 a.rs",
@@ -251,18 +232,23 @@ mod given_head_tail_or_cat {
     #[test]
     fn when_judged_naming_a_source_file_then_it_is_denied_as_that_reader() {
         assert_rows(&[
-            ("head -40 src/main.rs", denied(Reader::Head, "src/main.rs")),
-            ("head -n 5 a.rs", denied(Reader::Head, "a.rs")),
+            (
+                "head -40 src/main.rs | sort",
+                denied(Reader::Head, "src/main.rs"),
+            ),
             ("head -c 100 a.ts", denied(Reader::Head, "a.ts")),
-            ("tail -n 20 src/lib.rs", denied(Reader::Tail, "src/lib.rs")),
-            ("tail -n +20 a.rs", denied(Reader::Tail, "a.rs")),
-            ("cat src/plan.rs", denied(Reader::Cat, "src/plan.rs")),
-            ("cat -n src/plan.rs", denied(Reader::Cat, "src/plan.rs")),
-            ("cat a.rs b.rs", denied(Reader::Cat, "a.rs")),
+            (
+                "tail -n 20 src/lib.rs | sort",
+                denied(Reader::Tail, "src/lib.rs"),
+            ),
+            ("tail -c 100 a.rs", denied(Reader::Tail, "a.rs")),
+            ("cat a.rs b.rs | sort", denied(Reader::Cat, "a.rs")),
             ("cat README.md src/*.rs", denied(Reader::Cat, "src/*.rs")),
             ("cat < a.rs", denied(Reader::Cat, "a.rs")),
-            ("cat a.rs 2> errors.txt", denied(Reader::Cat, "a.rs")),
-            ("cat src/'plan'.rs", denied(Reader::Cat, "src/'plan'.rs")),
+            (
+                "cat src/'plan'.rs | sort",
+                denied(Reader::Cat, "src/'plan'.rs"),
+            ),
         ]);
     }
 
@@ -319,30 +305,25 @@ mod given_a_reader_inside_a_larger_command {
                 denied(Reader::SedRange, "src/main.rs"),
             ),
             (
-                "rg -n plan src; sed -n 1,5p a.rs",
-                denied(Reader::SedRange, "a.rs"),
-            ),
-            ("echo ---; head -30 a.ts", denied(Reader::Head, "a.ts")),
-            (
-                "for f in x; do head -3 a.rs; done",
+                "for f in x; do head -3 a.rs; done | sort",
                 denied(Reader::Head, "a.rs"),
             ),
             (
-                "if true; then cat a.ts 2>/dev/null; fi",
+                "case x in x) cat a.ts 2>/dev/null;; esac",
                 denied(Reader::Cat, "a.ts"),
             ),
             ("echo $(cat a.rs)", denied(Reader::Cat, "a.rs")),
             ("cat <<EOF\n$(head a.rs)\nEOF", denied(Reader::Head, "a.rs")),
-            ("(cd src && cat plan.rs)", denied(Reader::Cat, "plan.rs")),
-            ("{ cat a.rs; echo; }", denied(Reader::Cat, "a.rs")),
-            ("(cat a.rs) 2> errors.txt", denied(Reader::Cat, "a.rs")),
-            (
-                "a && sed -n 1,10p x.rs && just check > log 2>&1",
-                denied(Reader::SedRange, "x.rs"),
-            ),
-            ("cat a.rs && b > out", denied(Reader::Cat, "a.rs")),
             ("cat a.rs | sort && b > out", denied(Reader::Cat, "a.rs")),
         ]);
+    }
+
+    #[test]
+    fn when_only_a_later_read_has_no_replacement_then_the_first_read_is_named() {
+        assert_rows(&[(
+            "cat a.ts; sed -n '/x/,/y/p' b.rs",
+            denied(Reader::Cat, "a.ts"),
+        )]);
     }
 
     #[test]
@@ -515,20 +496,44 @@ mod given_a_hook_input {
     use super::*;
 
     #[test]
-    fn when_read_from_a_bash_call_then_its_command_is_returned() {
-        let input = br#"{"session_id":"s","tool_name":"Bash","tool_input":{"command":"sed -n 1,5p a.rs","description":"d"}}"#;
+    fn when_read_from_a_bash_call_then_its_command_is_returned_beside_the_whole_tool_input() {
+        let tool_input = serde_json::json!({ "command": "sed -n 1,5p a.rs", "timeout": 5_000 });
+        let input = serde_json::json!({ "tool_name": "Bash", "tool_input": tool_input });
+        let call = BashCall {
+            command: "sed -n 1,5p a.rs".to_owned(),
+            tool_input: tool_input.as_object().unwrap().clone(),
+        };
 
         assert_eq!(
-            hook_input(input),
-            Ok(HookInput::Bash("sed -n 1,5p a.rs".to_owned()))
+            hook_input(input.to_string().as_bytes()),
+            Ok(HookInput::Bash(call))
         );
     }
 
     #[test]
     fn when_read_from_another_tool_then_it_is_passed_over() {
-        let input = br#"{"tool_name":"Grep","tool_input":{"pattern":"plan","path":"a.rs"}}"#;
+        let inputs: [&[u8]; 2] = [
+            br#"{"tool_name":"Grep","tool_input":{"pattern":"plan","path":"a.rs"}}"#,
+            br#"{"tool_name":"Monitor","tool_input":{"ws":{"url":"wss://a.b"}}}"#,
+        ];
+        for input in inputs {
+            assert_eq!(
+                hook_input(input),
+                Ok(HookInput::OtherTool),
+                "{}",
+                String::from_utf8_lossy(input)
+            );
+        }
+    }
 
-        assert_eq!(hook_input(input), Ok(HookInput::OtherTool));
+    #[test]
+    fn when_read_from_a_monitor_call_then_its_command_alone_is_returned() {
+        let input = br#"{"tool_name":"Monitor","tool_input":{"command":"cat a.rs"}}"#;
+
+        assert_eq!(
+            hook_input(input),
+            Ok(HookInput::Monitor("cat a.rs".to_owned()))
+        );
     }
 
     #[test]
@@ -1049,5 +1054,63 @@ mod given_a_command_line_the_shell_grammar_cannot_parse {
         for command in UNPARSABLE {
             assert_eq!(simple_commands(command), Vec::new(), "{command}");
         }
+    }
+}
+
+mod given_a_rewritten_call {
+    use super::*;
+
+    fn output_of(tool_input: &serde_json::Value, context: &str) -> String {
+        let input = serde_json::json!({ "tool_name": "Bash", "tool_input": tool_input });
+        let Ok(HookInput::Bash(call)) = hook_input(input.to_string().as_bytes()) else {
+            panic!("the input is a Bash call");
+        };
+        let Verdict::Rewrite(rewrite) = verdict(&call.command) else {
+            panic!("the command is rewritten");
+        };
+        hook_output(&RewrittenCall {
+            call: &call,
+            rewrite: &rewrite,
+            context,
+        })
+    }
+
+    #[test]
+    fn when_rendered_then_it_updates_the_command_alone_and_decides_no_permission() {
+        let tool_input = serde_json::json!({
+            "command": "ls\nsed -n 1,5p a.rs",
+            "description": "Read a",
+            "timeout": 120_000,
+            "run_in_background": false,
+            "a_field_of_a_later_release": { "nested": [1, null] },
+        });
+
+        let output = output_of(&tool_input, "what was replaced");
+
+        let parsed: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "updatedInput": {
+                        "command": "ls\nexcerpt show a.rs:1-5",
+                        "description": "Read a",
+                        "timeout": 120_000,
+                        "run_in_background": false,
+                        "a_field_of_a_later_release": { "nested": [1, null] },
+                    },
+                    "additionalContext": "what was replaced",
+                }
+            })
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "past what Claude Code adds whole")]
+    fn when_rendered_past_the_context_s_bound_then_it_crashes() {
+        let context = "x".repeat(ADDITIONAL_CONTEXT_CHARACTERS_MAX + 1);
+
+        let _ = output_of(&serde_json::json!({ "command": "cat a.rs" }), &context);
     }
 }

@@ -40,12 +40,13 @@ mod given_transcripts {
         let mut replay = Replay::new();
         let first = commands(&[
             ("cat src/plan.rs", true),
-            ("awk 'NR>=10 && NR<=40' src/plan.rs", false),
+            ("awk 'NR>=10 && NR<=40' src/plan.rs | sort", false),
             ("rg -n plan src/plan.rs", false),
         ]);
         let second = commands(&[
+            ("sed -n 1,5p src/plan.rs | sort", false),
             ("sed -n 1,5p src/plan.rs", false),
-            ("cat src/plan.rs", true),
+            ("cat src/plan.rs | sort", true),
         ]);
         replay.take("s1", &first).unwrap();
         replay.take("s2", &second).unwrap();
@@ -58,7 +59,9 @@ mod given_transcripts {
              passed\tallowed\t1\n\
              passed\tdenied: awk range\t1\n\
              passed\tdenied: sed range\t1\n\
-             refused\tdenied: cat\t2"
+             passed\trewritten\t1\n\
+             refused\tdenied: cat\t1\n\
+             refused\trewritten\t1"
         );
     }
 
@@ -66,15 +69,18 @@ mod given_transcripts {
     fn when_tabled_then_sessions_holding_a_call_newly_denied_are_counted_by_their_refusals() {
         let mut replay = Replay::new();
         let quiet = commands(&[
-            ("head -5 src/plan.rs", false),
-            ("tail -5 src/plan.rs", false),
+            ("head -5 src/plan.rs | sort", false),
+            ("tail -5 src/plan.rs | sort", false),
         ]);
-        let main_thread = commands(&[("cat src/plan.rs", false)]);
+        let main_thread = commands(&[("cat src/plan.rs | sort", false)]);
         let subagent = Facts {
             reads: vec![refused_read()],
             ..Facts::default()
         };
-        let allowed = commands(&[("rg -n plan src/plan.rs", false)]);
+        let allowed = commands(&[
+            ("rg -n plan src/plan.rs", false),
+            ("cat src/plan.rs", false),
+        ]);
         replay.take("quiet", &quiet).unwrap();
         replay.take("refused", &main_thread).unwrap();
         replay.take("refused", &subagent).unwrap();

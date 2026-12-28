@@ -683,6 +683,59 @@ mod given_show_by_place {
 
 mod given_paths_it_cannot_read {
     use super::*;
+    use std::process::Command;
+
+    use excerpt::guard::{Verdict, verdict};
+
+    #[test]
+    fn when_a_read_the_guard_replaces_fails_or_succeeds_then_its_replacement_does_the_same() {
+        let scratch = Scratch::new();
+        scratch.write("imports.rs", "use std::fs;\n\n\n");
+        scratch.write("empty.rs", "");
+        fs::write(scratch.root.join("latin.rs"), b"// \xe9\nfn a() {}\n").unwrap();
+        scratch.write("large.rs", &"// x\n".repeat(500_000));
+        let paths = [
+            "imports.rs",
+            "empty.rs",
+            "latin.rs",
+            "large.rs",
+            "missing.rs",
+        ];
+        let reads = [
+            ("cat", "outline ", ""),
+            ("sed -n 1,5p", "show ", ":1-5"),
+            ("sed -n 3,3p", "show ", ":3-3"),
+            ("sed -n 900,950p", "show ", ":900-950"),
+            ("head -5", "show ", ":1-5"),
+            ("tail -5", "show ", ":-5"),
+            ("tail -n +5", "show ", ":5-"),
+        ];
+
+        for path in paths {
+            for (read, subcommand, range) in reads {
+                let read = format!("{read} {path}");
+                let place = format!("{path}{range}");
+                let Verdict::Rewrite(rewrite) = verdict(&read) else {
+                    panic!("{read} is replaced");
+                };
+                assert_eq!(rewrite.command, format!("excerpt {subcommand}{place}"));
+                let shell_code = Command::new("sh")
+                    .args(["-c", &format!("{read} > /dev/null 2>&1")])
+                    .current_dir(&scratch.root)
+                    .status()
+                    .unwrap();
+
+                let (code, stdout, stderr) = run(&scratch, &[subcommand.trim(), &place]);
+
+                assert_eq!(code == 0, shell_code.success(), "{read}: {stderr}");
+                assert_ne!(
+                    (stdout.as_str(), stderr.as_str()),
+                    ("", ""),
+                    "{read}: the replacement says what it found"
+                );
+            }
+        }
+    }
 
     #[test]
     fn when_a_named_path_does_not_exist_then_it_exits_3() {
@@ -914,8 +967,11 @@ mod given_guard {
     fn when_the_command_prints_source_lines_then_it_exits_2_with_the_refusal_on_stderr() {
         let scratch = Scratch::new();
 
-        let (code, stdout, stderr) =
-            run_with_input(&scratch, &["guard"], &bash_call("sed -n 1,40p src/plan.rs"));
+        let (code, stdout, stderr) = run_with_input(
+            &scratch,
+            &["guard"],
+            &bash_call("sed -n 1,40p src/plan.rs | sort"),
+        );
 
         assert_eq!(code, 2);
         assert_eq!(stdout, "");
@@ -923,6 +979,36 @@ mod given_guard {
             stderr
                 .starts_with("excerpt guard: blocked a `sed -n` line-range read of src/plan.rs.\n"),
             "{stderr}"
+        );
+    }
+
+    #[test]
+    fn when_each_source_read_has_a_replacement_then_it_exits_0_with_the_rewritten_call() {
+        let scratch = Scratch::new();
+        scratch.write("src/my plan.rs", PLAN);
+        let command = "echo start; sed -n 9,10p 'src/my plan.rs' && echo end";
+
+        let (code, stdout, stderr) = run_with_input(&scratch, &["guard"], &bash_call(command));
+
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        let output: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+        let specific = &output["hookSpecificOutput"];
+        assert_eq!(specific["hookEventName"], "PreToolUse");
+        assert_eq!(specific.get("permissionDecision"), None);
+        assert_eq!(specific["updatedInput"]["description"], "a call");
+        let context = specific["additionalContext"].as_str().unwrap();
+        assert!(
+            context.contains(
+                "`sed -n 9,10p 'src/my plan.rs'` with `excerpt show 'src/my plan.rs:9-10'`"
+            ),
+            "{context}"
+        );
+        let rewritten = specific["updatedInput"]["command"].as_str().unwrap();
+        let (code, stdout, stderr) = run_in_shell(&scratch, rewritten);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            "start\nsrc/my plan.rs:10-10 fn apply\n    10\tpub fn apply(plan: &Plan) {}\nend\n"
         );
     }
 
@@ -942,11 +1028,31 @@ mod given_guard {
     #[test]
     fn when_the_call_is_another_tool_s_then_it_exits_0_printing_nothing() {
         let scratch = Scratch::new();
-        let input = br#"{"tool_name":"Grep","tool_input":{"pattern":"plan","path":"src/plan.rs"}}"#;
+        let inputs: [&[u8]; 3] = [
+            br#"{"tool_name":"Grep","tool_input":{"pattern":"plan","path":"src/plan.rs"}}"#,
+            br#"{"tool_name":"Monitor","tool_input":{"command":"tail -f src/plan.rs"}}"#,
+            br#"{"tool_name":"Monitor","tool_input":{"ws":{"url":"wss://a.b"}}}"#,
+        ];
+
+        for input in inputs {
+            let (code, stdout, stderr) = run_with_input(&scratch, &["guard"], input);
+
+            assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+        }
+    }
+
+    #[test]
+    fn when_a_monitor_command_prints_source_lines_then_it_exits_2_with_the_refusal() {
+        let scratch = Scratch::new();
+        let input = br#"{"tool_name":"Monitor","tool_input":{"command":"ls; cat src/plan.rs"}}"#;
 
         let (code, stdout, stderr) = run_with_input(&scratch, &["guard"], input);
 
-        assert_eq!((code, stdout.as_str(), stderr.as_str()), (0, "", ""));
+        assert_eq!((code, stdout.as_str()), (2, ""));
+        assert!(
+            stderr.starts_with("excerpt guard: blocked a `cat` read of src/plan.rs.\n"),
+            "{stderr}"
+        );
     }
 
     #[test]
