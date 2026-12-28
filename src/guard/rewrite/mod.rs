@@ -47,10 +47,9 @@ pub(super) fn rewrite(document: &Document<'_>, blocked: &Blocked<'_, '_>) -> Opt
     let mut command = String::with_capacity(document.text.len());
     let mut replacements = Vec::new();
     let mut copied: usize = 0;
+    let mut unread = commands.iter();
     for read in reads {
-        let command_read = commands
-            .iter()
-            .find(|command| command.span == read.byte_range())?;
+        let command_read = unread.find(|command| command.span == read.byte_range())?;
         let excerpt = replacement(command_read)?;
         let Some(before) = document.text.get(copied..read.start_byte()) else {
             unreachable!("reads stand in document order, none inside another");
