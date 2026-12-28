@@ -83,8 +83,6 @@ mod given_the_plugin_manifest {
 mod given_the_plugin_s_hooks {
     use super::support::read;
 
-    /// A matcher naming Bash without Monitor hands the guard a Monitor command as a Bash
-    /// call, whose rewrite Claude Code drops.
     #[test]
     fn when_read_then_the_guard_is_matched_on_each_tool_it_judges_by_name() {
         let hooks: serde_json::Value =
@@ -106,7 +104,6 @@ mod given_the_documents {
     const README: &str = "README.md";
     const READINGS_MAX: usize = 16;
     const DENIAL_PATHS: [&str; 2] = ["src/plan.rs", "'my plan.rs'"];
-    /// The commands the README names in prose, with what it says the hook does with each.
     const README_VERDICTS: [(&str, &str); 5] = [
         ("cat dir.ts || echo fallback", "rewrite"),
         ("cat \"$f.ts\"", "allow"),

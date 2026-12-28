@@ -1,10 +1,5 @@
-//! The commands the hook hands back in place of the ones it blocks: each row is one Bash
-//! command beside the command it becomes, or a command refused whole, judged through
-//! `verdict` as the hook judges it.
-
 use crate::guard::{Verdict, verdict};
 
-/// The command `command` becomes, or none where it is allowed as it stands or refused.
 fn rewritten(command: &str) -> Option<String> {
     match verdict(command) {
         Verdict::Rewrite(rewrite) => Some(rewrite.command),

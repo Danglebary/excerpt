@@ -1,23 +1,9 @@
-//! The commands a rewrite accepts, read from the text by a scanner that takes nothing from
-//! the grammar: listed programs and their words, each word bare or in quotes that hold no
-//! expansion, joined by `&&`, `||`, `;`, `|`, or a newline, each with redirects of one word
-//! after it. The one expansion accepted is `*` in an argument, which stands for file names
-//! and adds only words to its own command. Bash and zsh split such a text into the same
-//! commands. Every other text is refused, so a construct this file does not name is never
-//! rewritten.
-
 use std::ops::Range;
 
 use tree_sitter::Node;
 
 use super::super::{BARE_WORD_PUNCTUATION, Document, NULL_DEVICE, advance, words};
 
-/// The programs a rewritten command runs. A name is listed where bash and zsh each run it
-/// as a program of its own or as a builtin that, whatever its words are, sets no variable
-/// but `PWD` and `OLDPWD`, leaves the output of the commands after it alone, and runs no
-/// text as shell. `printf` is listed for the formats `prints_its_words` accepts. `cd` is
-/// listed because the read after it and the command replacing that read start in the same
-/// directory, wherever `CDPATH` led.
 const PROGRAMS: [&str; 73] = [
     "awk", "basename", "cargo", "cat", "cd", "cmp", "column", "comm", "cp", "curl", "cut", "date",
     "df", "diff", "dirname", "docker", "du", "echo", "excerpt", "false", "fd", "file", "find",
@@ -28,7 +14,6 @@ const PROGRAMS: [&str; 73] = [
     "xargs", "yq",
 ];
 
-/// The nodes the grammar gives a command of the accepted form.
 const PLAIN_KINDS: [&str; 14] = [
     "command",
     "command_name",
@@ -46,17 +31,11 @@ const PLAIN_KINDS: [&str; 14] = [
     "word",
 ];
 
-/// A heredoc's operator, refused wherever it stands, quotes included.
 const HEREDOC_OPERATOR: &str = "<<";
-/// The characters that part two words on one line.
 const BLANKS: [char; 2] = [' ', '\t'];
-/// The characters that end a word.
 const WORD_ENDS: [char; 6] = [' ', '\t', '\n', ';', '&', '|'];
-/// The characters that begin an expansion inside double quotes.
 const EXPANSION_MARKS: [char; 3] = ['$', '`', '!'];
-/// The character that stands for any run of a file name's own.
 const GLOB: char = '*';
-/// What joins two commands, each ahead of any that begins it.
 const JOINTS: [(&str, Joint); 5] = [
     ("&&", Joint::Condition),
     ("||", Joint::Condition),
@@ -64,26 +43,18 @@ const JOINTS: [(&str, Joint); 5] = [
     (";", Joint::End),
     ("\n", Joint::End),
 ];
-/// The operator that copies a descriptor.
 const COPY_OPERATOR: &str = ">&";
 const OVERWRITE_OPERATOR: &str = ">";
-/// The redirect operators, each ahead of any that begins it.
 const REDIRECT_OPERATORS: [&str; 4] = [">>", COPY_OPERATOR, OVERWRITE_OPERATOR, "<"];
-/// The descriptor of standard error, written before a redirect.
 const STANDARD_ERROR: &str = "2";
 
-/// How a command is joined to the one after it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Joint {
-    /// Nothing need follow.
     End,
-    /// `&&` or `||`.
     Condition,
     Pipe,
 }
 
-/// One command: where its words stand in the text, their values, whether none is left for
-/// the shell to expand, and whether its standard output is the shell's own.
 pub(super) struct PlainCommand {
     pub(super) span: Range<usize>,
     pub(super) words: Vec<String>,
@@ -92,8 +63,6 @@ pub(super) struct PlainCommand {
     pub(super) overwrites_a_file: bool,
 }
 
-/// The document's commands in order, or none where any of it is outside the accepted form
-/// or the grammar reads a command, a word, or a byte range of it differently.
 pub(super) fn plain_commands(document: &Document<'_>, root: Node<'_>) -> Option<Vec<PlainCommand>> {
     if document.text.contains(HEREDOC_OPERATOR) {
         return None;
@@ -106,8 +75,6 @@ pub(super) fn plain_commands(document: &Document<'_>, root: Node<'_>) -> Option<
     is_read_alike(document, root, &commands).then_some(commands)
 }
 
-/// Whether the tree holds the scanned commands, each at its byte range with its words, and
-/// nothing outside the accepted form.
 fn is_read_alike(document: &Document<'_>, root: Node<'_>, commands: &[PlainCommand]) -> bool {
     let mut scanned = commands.iter();
     let mut cursor = root.walk();
@@ -147,7 +114,6 @@ struct Redirect {
     overwrites_a_file: bool,
 }
 
-/// A word's value, its quotes removed, and whether it holds a glob outside them.
 struct PlainWord {
     value: String,
     is_glob: bool,
@@ -155,7 +121,6 @@ struct PlainWord {
 
 struct Scanner<'t> {
     text: &'t str,
-    /// The text not yet read.
     rest: &'t str,
 }
 
@@ -233,8 +198,6 @@ impl<'t> Scanner<'t> {
             .starts_with(['<', '>'])
     }
 
-    /// Reads one redirect, its operator and one word, and whether it is of standard error.
-    /// Its descriptor is a single digit, since zsh reads two as a word.
     fn redirect(&mut self) -> Option<Redirect> {
         let descriptor = self.take_while(|character| character.is_ascii_digit());
         let operator = REDIRECT_OPERATORS
@@ -262,8 +225,6 @@ impl<'t> Scanner<'t> {
         })
     }
 
-    /// Reads one word. A word led by `=` is refused, since zsh reads it as a program to
-    /// look up.
     fn word(&mut self) -> Option<PlainWord> {
         if self.rest.starts_with('=') {
             return None;
@@ -320,7 +281,6 @@ impl<'t> Scanner<'t> {
         taken
     }
 
-    /// Reads past the next `quote` and gives the text ahead of it.
     fn take_through(&mut self, quote: char) -> Option<&'t str> {
         let (quoted, rest) = self.rest.split_once(quote)?;
         self.rest = rest;
@@ -328,22 +288,15 @@ impl<'t> Scanner<'t> {
     }
 }
 
-/// Whether both shells take a character outside quotes as it is written.
 fn is_plain(character: char) -> bool {
     character.is_ascii_alphanumeric() || BARE_WORD_PUNCTUATION.contains(character)
 }
 
-/// Whether both shells take the text between two double quotes as it is written. A
-/// backslash is one of its characters except ahead of `$`, a backtick, `"`, another
-/// backslash, or a line's end; a text cut at a quote a backslash escapes ends in it.
 fn is_taken_as_written(quoted: &str) -> bool {
     let stays = |after: &str| !after.is_empty() && !after.starts_with('\n');
     !quoted.contains(EXPANSION_MARKS) && quoted.split('\\').skip(1).all(stays)
 }
 
-/// Whether a command is no `printf`, or one whose format is no flag and converts by `%s`,
-/// `%b`, and `%%` alone: `-v` and `%n` name a variable to set, and zsh evaluates the word a
-/// number is taken from as arithmetic, which can hold an assignment.
 fn prints_its_words(command: &PlainCommand) -> bool {
     let mut words = command.words.iter();
     if words.next().is_none_or(|program| program != "printf") {

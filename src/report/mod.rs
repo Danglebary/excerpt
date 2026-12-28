@@ -25,8 +25,6 @@ const OUTLINE_INDENT: &str = "  ";
 const LINE_NUMBER_WIDTH: usize = 6;
 /// What every refusal the hook writes opens with, ahead of the read it blocked.
 pub const GUARD_DENIAL_OPENING: &str = "excerpt guard: blocked ";
-/// The characters kept for the line counting the replacements a rewrite does not list,
-/// `  and N more`: its words and the longest number.
 const REWRITE_COUNT_CHARACTERS_MAX: usize = 32;
 
 pub const HELP: &str = "\
@@ -787,7 +785,6 @@ pub fn side_by_side(refusal: &SideBySide<'_>) -> String {
     joined(&rendered)
 }
 
-/// What `show` prints for a range: the file it is of, and what the range reaches in it.
 pub struct RangeView<'view> {
     pub path: &'view str,
     pub language: Language,
@@ -796,8 +793,6 @@ pub struct RangeView<'view> {
     pub reached: &'view Reached,
 }
 
-/// The items a range prints, each under its header, and then a note on each part of the
-/// range they leave out.
 #[must_use]
 pub fn range_text(view: &RangeView<'_>) -> String {
     let RangeView {
@@ -857,8 +852,6 @@ fn unprinted_note(opening: &str, headers: &[String]) -> String {
     format!("{note})\n")
 }
 
-/// `line 8`, or `lines 1-3, 8, and 12-14`: up to `LISTED_MATCHES_MAX` runs and a count of
-/// the rest.
 fn line_list(runs: &[Lines]) -> String {
     let mut listed: Vec<String> = runs
         .iter()
@@ -888,7 +881,6 @@ fn line_list(runs: &[Lines]) -> String {
     }
 }
 
-/// What `show` prints for a range past the end of a file of `line_count` lines.
 #[must_use]
 pub fn range_past_end(path: &str, line_count: usize) -> String {
     let noun = noun_for(line_count, "line", "lines");

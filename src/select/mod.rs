@@ -7,8 +7,6 @@ use crate::item::{self, Item, Lines};
 pub const PRINTED_MATCHES_MAX: usize = 20;
 /// The most matches `Found` keeps, which is as many as any selection prints.
 pub const KEPT_MATCHES_MAX: usize = PRINTED_MATCHES_MAX;
-/// The most lines one item may span and still be printed whole, and the most a range
-/// prints across its items.
 pub const ITEM_LINES_MAX: usize = 1_000;
 
 /// An item answering a name: the index of its file among those read, and its index in
@@ -243,8 +241,6 @@ const fn holds(item: &Item, line: usize) -> bool {
     }
 }
 
-/// The lines of a file a range names, written `10-40`, `10-` for line 10 and every one
-/// after it, or `-20` for the last 20.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineRange {
     Between(Lines),
@@ -253,9 +249,6 @@ pub enum LineRange {
 }
 
 impl LineRange {
-    /// The lines the range names in a file of `line_count`, or none where the file ends
-    /// before the range starts.
-    ///
     /// # Panics
     ///
     /// When the range starts from line 0 or names the last 0 lines.
@@ -302,29 +295,14 @@ pub enum AtRange {
     Reached(Reached),
 }
 
-/// What a range of lines reaches, each item by its index in the file's outline. A blank
-/// line reaches nothing.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Reached {
-    /// The items printed whole.
     pub printed: Vec<usize>,
-    /// The containers holding a line of the range outside their members, which are not
-    /// printed whole: the range covers a part of each, or it is longer than fits.
     pub in_part: Vec<usize>,
-    /// The items past what a range prints.
     pub left_out: Vec<usize>,
-    /// The runs of lines no item holds.
     pub unheld: Vec<Lines>,
 }
 
-/// The items holding the lines of a range.
-///
-/// An item with no members is printed whole wherever the range reaches it. One with
-/// members is printed whole where the range covers it, and by the members the range
-/// reaches where it does not, so a range inside a class prints the methods it touches
-/// rather than the class. A range prints no more than `PRINTED_MATCHES_MAX` items and
-/// `ITEM_LINES_MAX` lines.
-///
 /// # Panics
 ///
 /// When the range starts from line 0 or names the last 0 lines.
@@ -392,7 +370,6 @@ pub fn at_range(query: &RangeQuery<'_>) -> AtRange {
     unreachable!("each pass moves past at least one item, so the items run out first");
 }
 
-/// The numbers of the lines within `span` that are not blank.
 fn written_lines(text: &str, span: Lines) -> Vec<usize> {
     let skipped = span.first().saturating_sub(1);
     let within = text.lines().skip(skipped).take(span.count());
@@ -403,7 +380,6 @@ fn written_lines(text: &str, span: Lines) -> Vec<usize> {
         .collect()
 }
 
-/// The written lines of a range, by number, and the span they are looked at within.
 #[derive(Clone, Copy)]
 struct Stretch<'lines> {
     written: &'lines [usize],
@@ -421,7 +397,6 @@ impl<'lines> Stretch<'lines> {
         within
     }
 
-    /// The written lines `within` holds as one run, from the first of them to the last.
     fn run(self, within: RangeInclusive<usize>) -> Option<Lines> {
         if within.is_empty() {
             return None;
@@ -437,8 +412,6 @@ impl<'lines> Stretch<'lines> {
     }
 }
 
-/// The runs of written lines that none of `items` holds, `items` in document order and
-/// each run between two of them.
 fn between_items(stretch: Stretch<'_>, items: &[Item]) -> Vec<Lines> {
     let span = stretch.span;
     let mut runs = Vec::new();

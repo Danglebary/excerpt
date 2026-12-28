@@ -1,8 +1,3 @@
-//! The command the hook hands back in place of one it blocks, each read in it replaced by
-//! the excerpt command that answers it. A read is replaced only where `plain` accepts the
-//! whole command, the read prints to the terminal, and its words select a file and a range
-//! excerpt can name; every other command is refused.
-
 mod plain;
 mod preservation;
 
@@ -20,31 +15,25 @@ use crate::item::Lines;
 use crate::language::Language;
 use crate::select::LineRange;
 
-/// The lines `head` and `tail` print where no count is named.
 const DEFAULT_LINES: usize = 10;
 
-/// A command as it runs once each read the hook blocks is replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewrite {
     pub command: String,
     pub replacements: Vec<Replacement>,
 }
 
-/// One read as the command wrote it, and the excerpt command standing in its place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Replacement {
     pub read: String,
     pub excerpt: String,
 }
 
-/// The reads the hook blocks in a command, simple commands in document order, and the root
-/// of the tree they stand in.
 pub(super) struct Blocked<'tree, 'reads> {
     pub(super) root: Node<'tree>,
     pub(super) reads: &'reads [Node<'tree>],
 }
 
-/// The document with each read replaced, or none where any one of them has no replacement.
 pub(super) fn rewrite(document: &Document<'_>, blocked: &Blocked<'_, '_>) -> Option<Rewrite> {
     let Blocked { root, reads } = *blocked;
     assert!(!reads.is_empty(), "a command is rewritten for a read in it");
@@ -100,7 +89,6 @@ fn preserves_files_from(commands: &[PlainCommand], reads: &[Node<'_>]) -> bool {
     from_first_read.all(preserves_files)
 }
 
-/// The excerpt command that answers one read, or none where the read has none.
 fn replacement(read: &PlainCommand) -> Option<String> {
     let is_replaceable = read.is_spelled_out && read.prints_to_the_terminal;
     if !is_replaceable {
@@ -118,7 +106,6 @@ fn replacement(read: &PlainCommand) -> Option<String> {
     }
 }
 
-/// A line-range read: one code file and the lines printed of it.
 struct RangeRead<'w> {
     path: &'w str,
     range: LineRange,
@@ -133,7 +120,6 @@ fn show_for(read: &RangeRead<'_>) -> Option<String> {
     Some(format!("excerpt show {place}"))
 }
 
-/// `cat` of code files alone, numbered or not, as an outline of each.
 fn outline_for_cat(arguments: &[&str]) -> Option<String> {
     let (["-n" | "--number", paths @ ..] | paths) = arguments;
     if paths.is_empty() {
@@ -150,14 +136,11 @@ fn outline_for_cat(arguments: &[&str]) -> Option<String> {
     Some(command)
 }
 
-/// Whether a word names a file excerpt reads, is no flag to it, and stands bare in a
-/// command as it is: zsh reads a leading `=` as a program to look up.
 fn is_code_path(word: &str) -> bool {
     let is_bare = !is_option(word) && !word.starts_with('=');
     is_bare && Language::of_path(Path::new(word)).is_some()
 }
 
-/// `sed -n SCRIPT FILE`, its script printing one range numbered at both ends.
 fn sed_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
     let ["-n" | "--quiet" | "--silent", script, path] = arguments else {
         return None;
@@ -180,7 +163,6 @@ fn sed_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
     Some(RangeRead { path, range })
 }
 
-/// The lines `12`, `10,40`, `100,$`, `5,+10`, or `$` selects.
 fn sed_address_range(address: &str) -> Option<LineRange> {
     if address == "$" {
         return Some(LineRange::Last(1));
@@ -200,7 +182,6 @@ fn sed_address_range(address: &str) -> Option<LineRange> {
     lines_between(first, last)
 }
 
-/// One counting flag of `head` or `tail` and the file it reads, the count as written.
 struct EndRead<'w> {
     count: Option<&'w str>,
     path: &'w str,
@@ -244,7 +225,6 @@ fn tail_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
     Some(RangeRead { path, range })
 }
 
-/// `awk PROGRAM FILE`, its program printing one run of lines chosen by number.
 fn awk_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
     let [program, path] = arguments else {
         return None;
@@ -272,7 +252,6 @@ fn awk_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
         None => LineRange::From(first),
     };
     if let Some(action) = action {
-        // `exit` ends the read at the first line selected, once it is printed.
         if action.contains("exit") {
             if last != Some(first) {
                 return None;
@@ -285,7 +264,6 @@ fn awk_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
     Some(RangeRead { path, range })
 }
 
-/// The lines one comparison of a record number lets through; no last where it bounds none.
 struct AwkBounds {
     first: usize,
     last: Option<usize>,
@@ -311,7 +289,6 @@ fn awk_bounds(term: &str) -> Option<AwkBounds> {
     Some(AwkBounds { first, last })
 }
 
-/// The comparison that holds of a pair where `operator` holds of the pair turned around.
 fn mirrored(operator: &str) -> Option<&'static str> {
     match operator {
         "==" => Some("=="),
@@ -333,7 +310,6 @@ fn lines_between(first: usize, last: usize) -> Option<LineRange> {
     Some(LineRange::Between(Lines::new(first, last)))
 }
 
-/// A number of a line or of lines, from 1.
 fn line_number(text: &str) -> Option<usize> {
     number(text).filter(|line| *line >= 1)
 }

@@ -36,7 +36,6 @@ pub struct Place {
     pub line: usize,
 }
 
-/// A range of one file's lines.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RangePlace {
     pub path: String,
@@ -232,8 +231,6 @@ fn name_word(word: &str) -> NameWord<'_> {
     }
 }
 
-/// Reads the word `path:tail` whose tail is no line: a range where the tail is one,
-/// `10-40`, `10-`, or `-20`, and a name otherwise.
 fn range_word<'word>(path: &'word str, tail: &str) -> NameWord<'word> {
     let Some((first, last)) = tail.split_once(RANGE_SEPARATOR) else {
         return NameWord::Name;
@@ -258,7 +255,6 @@ fn range_word<'word>(path: &'word str, tail: &str) -> NameWord<'word> {
     NameWord::Range { path, range }
 }
 
-/// The number digits spell, from 1; none for 0 or more than a usize holds.
 fn line_number(digits: &str) -> Option<usize> {
     digits.parse::<usize>().ok().filter(|line| *line >= 1)
 }

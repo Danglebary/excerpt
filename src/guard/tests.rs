@@ -1,10 +1,3 @@
-//! The hook's verdict over commands shaped like the ones agents ran: each row is one Bash
-//! command and the verdict it must get. The denied rows print lines of a source file the
-//! way the transcripts show agents reading code, in a form no excerpt command stands in
-//! for exactly; `rewrite`'s tests hold the reads that are replaced. The allowed rows read
-//! standard input or another kind of file, print by pattern, write rather than print, or
-//! only mention a reader in text, and the verdict must never touch them.
-
 use super::*;
 
 /// A denial of `reader` naming `path` as the command wrote it.

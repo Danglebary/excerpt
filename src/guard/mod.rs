@@ -19,11 +19,8 @@ pub const HOOK_INPUT_BYTES_MAX: u64 = 4_194_304;
 /// `limit`; a longer file is read by item.
 pub const SUBAGENT_READ_LINES_MAX: usize = 300;
 
-/// The event the hook's output names, which Claude Code checks against the one it fired.
 const PRE_TOOL_USE_EVENT: &str = "PreToolUse";
 
-/// Whether the hook lets a command run as it stands, runs it with its reads of code
-/// replaced, or blocks it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     Allow,
@@ -69,14 +66,11 @@ pub enum Reader {
 #[derive(Debug, PartialEq, Eq)]
 pub enum HookInput {
     Bash(BashCall),
-    /// The shell command a Monitor call watches.
     Monitor(String),
     Read(ReadCall),
     OtherTool,
 }
 
-/// A Bash call as the hook judges it: its command, and the whole tool input the command
-/// came in, which a rewritten call hands back with every other field as it was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BashCall {
     pub command: String,
@@ -136,17 +130,6 @@ const INPUT_OPERATOR: &str = "<";
 const STANDARD_INPUT: &str = "0";
 const NULL_DEVICE: &str = "/dev/null";
 
-/// Reads the tool and what the verdict judges of it from a `PreToolUse` hook's stdin.
-///
-/// The input's shape is `{"tool_name": "Bash", "tool_input": {"command": "..."}, ...}`
-/// for a Bash call, the same under `Monitor` for a Monitor call, whose `command` is
-/// absent where it watches a WebSocket, and `{"tool_name": "Read", "tool_input":
-/// {"file_path": "...", "offset": 10, "limit": 50}, ...}` for a Read, `offset` and
-/// `limit` optional. Inside a subagent the input carries `agent_id`; the main thread's
-/// carries none, and carries `agent_type` under `--agent`.
-/// <https://code.claude.com/docs/en/hooks> and
-/// <https://code.claude.com/docs/en/tools-reference#monitor-tool> — checked 2026-12-25
-///
 /// # Errors
 ///
 /// Returns the fault when the input is not JSON or lacks the fields a Bash or Read call
@@ -165,7 +148,6 @@ pub fn hook_input(input: &[u8]) -> Result<HookInput, HookInputFault> {
     }
 }
 
-/// The command a Monitor call runs; a call naming none watches a WebSocket.
 fn monitor_call(value: &serde_json::Value) -> HookInput {
     let command = value
         .get("tool_input")
@@ -177,7 +159,6 @@ fn monitor_call(value: &serde_json::Value) -> HookInput {
     }
 }
 
-/// The command a Bash call's input carries, beside the input.
 fn bash_call(value: &serde_json::Value) -> Result<BashCall, HookInputFault> {
     let Some(tool_input) = value
         .get("tool_input")
@@ -195,23 +176,12 @@ fn bash_call(value: &serde_json::Value) -> Result<BashCall, HookInputFault> {
     }
 }
 
-/// A Bash call the hook rewrites, and the context telling the model what it replaced.
 pub struct RewrittenCall<'call> {
     pub call: &'call BashCall,
     pub rewrite: &'call Rewrite,
     pub context: &'call str,
 }
 
-/// The hook's stdout for a rewritten call.
-///
-/// The output is `{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":
-/// {...},"additionalContext":"..."}}` on one line, which Claude Code reads on exit 0.
-/// `updatedInput` replaces the tool's whole input, so it carries every field of the call's
-/// own. No `permissionDecision` is named: Claude Code evaluates its permission rules
-/// against the updated input, and an `allow` would skip the prompt they ask for.
-/// <https://code.claude.com/docs/en/hooks#pretooluse-decision-control> — checked
-/// 2026-12-25
-///
 /// # Panics
 ///
 /// When `context` is longer than `ADDITIONAL_CONTEXT_CHARACTERS_MAX`, where the model
@@ -283,9 +253,6 @@ pub fn read_span(tool_input: &serde_json::Value) -> ReadSpan {
     }
 }
 
-/// Judges a Bash command: rewritten where every read the hook blocks in it has an excerpt
-/// command to stand in its place, and otherwise refused naming the first.
-///
 /// # Panics
 ///
 /// When the compiled-in shell grammar is one this tree-sitter version cannot load, which
@@ -312,9 +279,6 @@ pub fn verdict(command: &str) -> Verdict {
     }
 }
 
-/// The first read the hook blocks in a command that is refused and never rewritten, as a
-/// Monitor's is; none where the command runs as it stands.
-///
 /// # Panics
 ///
 /// When the compiled-in shell grammar is one this tree-sitter version cannot load, which
@@ -330,8 +294,6 @@ pub fn refusal(command: &str) -> Option<Denial> {
     blocked_reads(&document, &tree).first
 }
 
-/// The reads the hook blocks in a command, in document order, and what a refusal says of
-/// the first.
 struct BlockedReads<'tree> {
     first: Option<Denial>,
     reads: Vec<Node<'tree>>,

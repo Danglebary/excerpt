@@ -271,9 +271,6 @@ fn read_bounded(source: impl Read, bytes_max: u64) -> io::Result<Bounded> {
     Ok(Bounded::Bytes(buffer))
 }
 
-/// The Claude Code hook: judges the Bash, Monitor, or Read call on stdin and exits with the
-/// code the hook contract gives the verdict. An input it cannot use is reported without
-/// blocking, so a change in what Claude Code sends never stops every call.
 fn run_guard() -> u8 {
     let input = match read_bounded(io::stdin().lock(), HOOK_INPUT_BYTES_MAX) {
         Ok(Bounded::Bytes(input)) => input,
@@ -606,14 +603,11 @@ fn run_uses(call: &UsesCall<'_>) -> u8 {
     emit(&printed, &notes, code)
 }
 
-/// The one file a place names, loaded, or the note that says why its text is not read.
 enum Placed {
     Loaded(Loaded),
     Skipped(String),
 }
 
-/// Loads the file at `path`, or gives the exit code and message of a path that is no file
-/// excerpt reads or cannot be read.
 fn load_place(path: &str) -> Result<Placed, (u8, String)> {
     let failed = |error: &io::Error| {
         let message = report::read_failure(path, &error.to_string());
@@ -646,8 +640,6 @@ fn load_place(path: &str) -> Result<Placed, (u8, String)> {
     }
 }
 
-/// Prints the items holding a range's lines, and exits 0 wherever the file is there to
-/// read, whatever the range holds, as the `sed`, `head`, or `tail` it stands in for does.
 fn run_show_range(place: &RangePlace) -> u8 {
     let loaded = match load_place(&place.path) {
         Ok(Placed::Loaded(loaded)) => loaded,
