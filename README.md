@@ -40,7 +40,7 @@ A range of lines, what a `sed -n` read asks for, prints each item holding one of
 excerpt show src/plan/mod.rs:240-300
 ```
 
-`PATH:FIRST-` runs to the file's end, and `PATH:-COUNT` takes its last lines. Each item is printed whole, so a range cuts no function off, up to 20 items and 1,000 lines. An item with members, such as a class or an impl, is printed whole where the range covers it; elsewhere the members the range reaches are printed instead. After the items, `show` names what it left out: such a class, the items past the bounds, and the lines no item holds, such as imports, which the Read tool reads.
+`PATH:FIRST-` runs to the file's end, and `PATH:-COUNT` takes its last lines. Each item is printed whole, so a range cuts no function off, up to 20 items and 1,000 lines. An item with members, such as a class or an impl, is printed whole where the range covers it; elsewhere the members the range reaches are printed instead. After the items, `show` names what it left out: such a class where the range holds lines of its own, outside its members, the items past the bounds, and the lines no item holds, such as imports, which the Read tool reads.
 
 `uses` replaces `grep -n NAME` followed by a read near each hit. It prints every line that uses the name, numbered, beneath the innermost item holding it, so each hit arrives with the item it sits in:
 

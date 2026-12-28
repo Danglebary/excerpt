@@ -52,8 +52,8 @@ Usage:
       or the file's last COUNT, each whole, up to 20 items and 1,000 lines. An item with
       members, such as a class, is printed whole where the range covers it, and by the
       members the range reaches where it does not. What is not printed is named after the
-      items: such a class, the items past the bounds, and the lines no item holds, such as
-      imports.
+      items: such a class where the range holds lines of its own, outside its members, the
+      items past the bounds, and the lines no item holds, such as imports.
   excerpt uses NAME [PATH...] [--after PATH:LINE]
       Print each line that uses NAME, numbered, beneath the innermost item holding it,
       or beneath the file's path where no item does. A use is NAME as code, matched

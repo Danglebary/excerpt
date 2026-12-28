@@ -63,7 +63,7 @@ excerpt show src/plan/mod.rs:240-
 excerpt show src/plan/mod.rs:-20
 ```
 
-Prints each item holding a line of the range, whole, up to 20 items and 1,000 lines. `240-` runs to the file's end, and `-20` is its last 20 lines. An item with members, such as a class or an impl, is printed whole where the range covers it; elsewhere the members the range reaches are printed instead. After the items it names what it left out: such a class, the items past the bounds, and the lines no item holds, such as imports. A range that reaches no item prints that and exits 0.
+Prints each item holding a line of the range, whole, up to 20 items and 1,000 lines. `240-` runs to the file's end, and `-20` is its last 20 lines. An item with members, such as a class or an impl, is printed whole where the range covers it; elsewhere the members the range reaches are printed instead. After the items it names what it left out: such a class where the range holds lines of its own, outside its members, the items past the bounds, and the lines no item holds, such as imports. A range that reaches no item prints that and exits 0.
 
 ## Find uses: uses
 
