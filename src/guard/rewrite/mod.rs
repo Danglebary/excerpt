@@ -4,12 +4,14 @@
 //! excerpt can name; every other command is refused.
 
 mod plain;
+mod preservation;
 
 use std::path::Path;
 
 use tree_sitter::Node;
 
 use self::plain::{PlainCommand, plain_commands};
+use self::preservation::preserves_files;
 use super::{
     Document, awk_comparison, is_digits, is_line_number_program, is_option, is_record_number,
     node_text, shell_word,
@@ -50,6 +52,9 @@ pub(super) fn rewrite(document: &Document<'_>, blocked: &Blocked<'_, '_>) -> Opt
         return None;
     }
     let commands = plain_commands(document, root)?;
+    if !preserves_files_from(&commands, reads) {
+        return None;
+    }
     let mut command = String::with_capacity(document.text.len());
     let mut replacements = Vec::new();
     let mut copied: usize = 0;
@@ -83,6 +88,16 @@ pub(super) fn rewrite(document: &Document<'_>, blocked: &Blocked<'_, '_>) -> Opt
         command,
         replacements,
     })
+}
+
+fn preserves_files_from(commands: &[PlainCommand], reads: &[Node<'_>]) -> bool {
+    let Some(first) = reads.first() else {
+        unreachable!("a command is rewritten for a read in it");
+    };
+    let mut from_first_read = commands
+        .iter()
+        .skip_while(|command| command.span.start < first.start_byte());
+    from_first_read.all(preserves_files)
 }
 
 /// The excerpt command that answers one read, or none where the read has none.

@@ -107,10 +107,11 @@ mod given_the_documents {
     const READINGS_MAX: usize = 16;
     const DENIAL_PATHS: [&str; 2] = ["src/plan.rs", "'my plan.rs'"];
     /// The commands the README names in prose, with what it says the hook does with each.
-    const README_VERDICTS: [(&str, &str); 4] = [
+    const README_VERDICTS: [(&str, &str); 5] = [
         ("cat dir.ts || echo fallback", "rewrite"),
         ("cat \"$f.ts\"", "allow"),
         ("cat a.ts \"$f\"", "deny"),
+        ("cat a.ts && rm a.ts", "deny"),
         ("cat src/*.rs", "deny"),
     ];
 

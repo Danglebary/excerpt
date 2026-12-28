@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use tree_sitter::Node;
 
-use super::super::{BARE_WORD_PUNCTUATION, Document, advance, words};
+use super::super::{BARE_WORD_PUNCTUATION, Document, NULL_DEVICE, advance, words};
 
 /// The programs a rewritten command runs. A name is listed where bash and zsh each run it
 /// as a program of its own or as a builtin that, whatever its words are, sets no variable
@@ -66,8 +66,9 @@ const JOINTS: [(&str, Joint); 5] = [
 ];
 /// The operator that copies a descriptor.
 const COPY_OPERATOR: &str = ">&";
+const OVERWRITE_OPERATOR: &str = ">";
 /// The redirect operators, each ahead of any that begins it.
-const REDIRECT_OPERATORS: [&str; 4] = [">>", COPY_OPERATOR, ">", "<"];
+const REDIRECT_OPERATORS: [&str; 4] = [">>", COPY_OPERATOR, OVERWRITE_OPERATOR, "<"];
 /// The descriptor of standard error, written before a redirect.
 const STANDARD_ERROR: &str = "2";
 
@@ -88,6 +89,7 @@ pub(super) struct PlainCommand {
     pub(super) words: Vec<String>,
     pub(super) is_spelled_out: bool,
     pub(super) prints_to_the_terminal: bool,
+    pub(super) overwrites_a_file: bool,
 }
 
 /// The document's commands in order, or none where any of it is outside the accepted form
@@ -138,6 +140,11 @@ impl PlainCommand {
         let scanned = self.words.iter().map(|word| Some(word.as_str()));
         node.byte_range() == self.span && values.eq(scanned)
     }
+}
+
+struct Redirect {
+    is_of_standard_error: bool,
+    overwrites_a_file: bool,
 }
 
 /// A word's value, its quotes removed, and whether it holds a glob outside them.
@@ -192,6 +199,7 @@ impl<'t> Scanner<'t> {
             words: vec![program.to_owned()],
             is_spelled_out: true,
             prints_to_the_terminal: true,
+            overwrites_a_file: false,
         };
         let mut is_redirected = false;
         while self.is_at_a_word_s_end() {
@@ -200,8 +208,9 @@ impl<'t> Scanner<'t> {
                 return prints_its_words(&command).then_some(command);
             }
             if self.is_at_a_redirect() {
-                let is_of_standard_error = self.redirect()?;
-                command.prints_to_the_terminal &= is_of_standard_error;
+                let redirect = self.redirect()?;
+                command.prints_to_the_terminal &= redirect.is_of_standard_error;
+                command.overwrites_a_file |= redirect.overwrites_a_file;
                 is_redirected = true;
                 continue;
             }
@@ -226,11 +235,12 @@ impl<'t> Scanner<'t> {
 
     /// Reads one redirect, its operator and one word, and whether it is of standard error.
     /// Its descriptor is a single digit, since zsh reads two as a word.
-    fn redirect(&mut self) -> Option<bool> {
+    fn redirect(&mut self) -> Option<Redirect> {
         let descriptor = self.take_while(|character| character.is_ascii_digit());
         let operator = REDIRECT_OPERATORS
             .into_iter()
             .find(|operator| self.takes(operator))?;
+        let mut overwrites_a_file = false;
         if operator == COPY_OPERATOR {
             let copied = self.take_while(|character| character.is_ascii_digit());
             if copied.len() != 1 {
@@ -242,8 +252,14 @@ impl<'t> Scanner<'t> {
             if target.is_glob {
                 return None;
             }
+            if operator == OVERWRITE_OPERATOR {
+                overwrites_a_file = target.value != NULL_DEVICE;
+            }
         }
-        Some(descriptor == STANDARD_ERROR)
+        Some(Redirect {
+            is_of_standard_error: descriptor == STANDARD_ERROR,
+            overwrites_a_file,
+        })
     }
 
     /// Reads one word. A word led by `=` is refused, since zsh reads it as a program to

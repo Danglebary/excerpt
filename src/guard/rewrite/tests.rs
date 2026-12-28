@@ -243,8 +243,8 @@ mod given_a_read_mixed_with_other_work {
                 "rg -n plan src | head -5; excerpt outline a.ts",
             ),
             (
-                "pwd && sed -n 1,10p x.rs && cargo test > log 2>&1",
-                "pwd && excerpt show x.rs:1-10 && cargo test > log 2>&1",
+                "cargo test > log 2>&1 && sed -n 1,10p x.rs && pwd",
+                "cargo test > log 2>&1 && excerpt show x.rs:1-10 && pwd",
             ),
         ]);
     }
@@ -300,7 +300,7 @@ mod given_a_read_mixed_with_other_work {
                 "sed -n 1,5p a.ts && echo done",
                 "excerpt show a.ts:1-5 && echo done",
             ),
-            ("cat a.rs && ls > out", "excerpt outline a.rs && ls > out"),
+            ("ls > out && cat a.rs", "ls > out && excerpt outline a.rs"),
         ]);
     }
 
@@ -779,6 +779,176 @@ mod given_a_path_the_shell_reads_specially {
             "sed -n 1,5p -- -a.rs",
             "cat '=a.rs'",
             "head -5 '=a.rs'",
+        ]);
+    }
+}
+
+mod given_a_step_after_a_read {
+    use super::*;
+
+    #[test]
+    fn when_the_step_runs_a_program_that_can_change_files_then_the_command_is_refused() {
+        assert_refused(&[
+            "cat a.ts && rm a.ts",
+            "cat a.ts; mv b.ts a.ts",
+            "cat a.ts; cp b.ts a.ts",
+            "cat a.ts; ln -sf b.ts a.ts",
+            "cat a.ts; ls | tee a.ts",
+            "cat a.ts; curl -o a.ts example.com",
+            "cat a.ts; npm test",
+            "cat a.ts; cargo fmt",
+            "cat a.ts; just check",
+            "cat a.ts; node b.js",
+            "cat a.ts; rg -l plan | xargs rm",
+            "cat a.ts; sort -o a.ts b.md",
+        ]);
+    }
+
+    #[test]
+    fn when_a_later_step_can_change_files_past_one_that_reads_then_the_command_is_refused() {
+        assert_refused(&[
+            "cat a.ts; ls; rm a.ts",
+            "cat a.ts; cat b.ts; rm a.ts",
+            "ls; cat a.ts; rm a.ts",
+        ]);
+    }
+
+    #[test]
+    fn when_the_step_sends_its_output_over_a_file_then_the_command_is_refused() {
+        assert_refused(&[
+            "cat a.rs && ls > out",
+            "cat a.rs && ls >out",
+            "cat a.rs; echo x 1> a.rs",
+            "cat a.rs; ls 2>a.rs",
+            "cat a.rs; ls 3> a.rs",
+            "cat a.rs 2>a.rs",
+            "cat a.rs; ls >/dev/null 2>a.rs",
+        ]);
+    }
+
+    #[test]
+    fn when_the_step_leaves_every_file_as_it_was_then_the_read_is_replaced() {
+        assert_rewritten(&[
+            (
+                "cat a.ts; ls >/dev/null",
+                "excerpt outline a.ts; ls >/dev/null",
+            ),
+            (
+                "cat a.ts; ls 2>'/dev/null' >&2",
+                "excerpt outline a.ts; ls 2>'/dev/null' >&2",
+            ),
+            ("cat a.ts; ls >> log", "excerpt outline a.ts; ls >> log"),
+            (
+                "cat a.ts; wc -l < b.md",
+                "excerpt outline a.ts; wc -l < b.md",
+            ),
+            (
+                "cat a.ts; rg -n plan src | head -5 | cut -c1-80",
+                "excerpt outline a.ts; rg -n plan src | head -5 | cut -c1-80",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_the_step_can_change_files_ahead_of_the_read_then_the_read_is_replaced() {
+        assert_rewritten(&[
+            (
+                "mv b.ts a.ts; cat a.ts",
+                "mv b.ts a.ts; excerpt outline a.ts",
+            ),
+            ("cargo fmt && cat a.rs", "cargo fmt && excerpt outline a.rs"),
+        ]);
+    }
+
+    #[test]
+    fn when_git_is_given_words_that_read_then_the_read_is_replaced() {
+        assert_rewritten(&[
+            ("cat a.ts; git status", "excerpt outline a.ts; git status"),
+            (
+                "cat a.ts; git log --oneline -5",
+                "excerpt outline a.ts; git log --oneline -5",
+            ),
+            (
+                "cat a.ts; git -C web diff --stat",
+                "excerpt outline a.ts; git -C web diff --stat",
+            ),
+            (
+                "cat a.ts; git --no-pager show main:b.md",
+                "excerpt outline a.ts; git --no-pager show main:b.md",
+            ),
+            (
+                "cat a.ts; git rev-parse main",
+                "excerpt outline a.ts; git rev-parse main",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_git_is_given_words_that_can_change_files_then_the_command_is_refused() {
+        assert_refused(&[
+            "cat a.ts; git checkout -- a.ts",
+            "cat a.ts; git reset --hard",
+            "cat a.ts; git stash",
+            "cat a.ts; git -C web clean -f",
+            "cat a.ts; git -C web -C src restore a.ts",
+            "cat a.ts; git -c alias.log=x log",
+            "cat a.ts; git diff --output=a.ts",
+            "cat a.ts; git log --output a.ts",
+            "cat a.ts; git show --outp=a.ts",
+            "cat a.ts; git",
+            "cat a.ts; git -C web",
+        ]);
+    }
+
+    #[test]
+    fn when_a_search_can_run_another_program_or_delete_then_the_command_is_refused() {
+        assert_refused(&[
+            "cat a.ts; find . -name b.ts -delete",
+            "cat a.ts; find . -exec rm b.ts +",
+            "cat a.ts; find . -execdir rm b.ts +",
+            "cat a.ts; find . -ok rm b.ts +",
+            "cat a.ts; find . -fprint a.ts",
+            "cat a.ts; find . -fprintf a.ts x",
+            "cat a.ts; find . -fls a.ts",
+            "cat a.ts; rg --pre x plan",
+            "cat a.ts; rg --pre=x plan",
+            "cat a.ts; rg --hostname-bin=x plan",
+        ]);
+    }
+
+    #[test]
+    fn when_a_search_only_lists_files_then_the_read_is_replaced() {
+        assert_rewritten(&[(
+            "cat a.ts; find src -name '*.md' -type f",
+            "excerpt outline a.ts; find src -name '*.md' -type f",
+        )]);
+    }
+
+    #[test]
+    fn when_a_script_prints_lines_by_number_then_the_read_is_replaced() {
+        assert_rewritten(&[
+            (
+                "cat a.ts; sed -n 1,5p b.md",
+                "excerpt outline a.ts; sed -n 1,5p b.md",
+            ),
+            (
+                "cat a.ts; awk 'NR<=5' b.md",
+                "excerpt outline a.ts; awk 'NR<=5' b.md",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_a_script_can_write_then_the_command_is_refused() {
+        assert_refused(&[
+            "cat a.ts; sed -i s/a/b/ a.ts",
+            "cat a.ts; sed -n 'w a.ts' b.md",
+            "cat a.ts; sed -n 1,5p b.md -i",
+            "cat a.ts; sed s/a/b/ b.md",
+            "cat a.ts; sed",
+            "cat a.ts; awk '{print > \"a.ts\"}' b.md",
+            "cat a.ts; awk -i inplace 1 a.ts",
+            "cat a.ts; awk",
         ]);
     }
 }

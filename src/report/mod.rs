@@ -73,7 +73,8 @@ Usage:
       excerpt reads through a `sed -n` line range, `awk` line numbers, `head`, `tail`,
       or `cat`, it prints the JSON that runs the command with each such read replaced by
       show or outline, or blocks the command where one of them has no exact replacement
-      or the command holds more than common programs and plain or quoted arguments.
+      or the command holds more than common programs and plain or quoted arguments, or
+      where a step after the first read can delete or overwrite files.
       It blocks a Monitor's command holding one, and a subagent's whole-file Read of a
       long file.
   excerpt brief
@@ -1174,9 +1175,10 @@ pub fn subagent_brief() -> String {
          place of `grep -n NAME`. The excerpt plugin's hook replaces printing these files' \
          lines from Bash through a `sed -n` line range, `awk` line numbers, `head`, `tail`, \
          or `cat` with the `show` or `outline` that answers it, and refuses the whole command \
-         where a pipe, a pattern, a variable, or a heredoc leaves it none. It refuses a Read \
-         of one past {SUBAGENT_READ_LINES_MAX} lines that names no offset or limit. A line no \
-         item holds, such as an import, is read with the Read tool's offset and limit.\n"
+         where a pipe, a pattern, a variable, or a heredoc leaves it none, or where a step \
+         after the read can delete or overwrite files. It refuses a Read of one past \
+         {SUBAGENT_READ_LINES_MAX} lines that names no offset or limit. A line no item \
+         holds, such as an import, is read with the Read tool's offset and limit.\n"
     );
     let characters = brief.chars().count();
     assert!(
