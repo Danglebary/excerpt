@@ -120,15 +120,4 @@ A path that does not exist exits 3, and arguments it cannot parse exit 2, a `use
 
 ## Editing what you read
 
-The numbered lines feed `splice` directly: a line number becomes `@@ line N`, and a line's text after the tab is a context line once it carries splice's leading space.
-
-```bash
-excerpt show Cursor::new src/plan
-splice <<'EOF' && cargo test
-=== src/plan/mod.rs
-@@ line 252
-     pub fn new(text: &'t str) -> Self {
--        Self { text, position: 0 }
-+        Self { text, position: 0, line: 1 }
-EOF
-```
+Each line prints as its number in the file, a tab, and the line's text exactly as the file holds it. The text after the tab can be matched as it stands by whatever makes the edit, and the number names the line to an editor that takes one. The number and the tab are not part of the file, so leave both out of any text to match.

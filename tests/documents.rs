@@ -264,6 +264,20 @@ mod given_the_documents {
     }
 
     #[test]
+    fn when_the_skill_is_read_then_every_program_it_runs_is_excerpt() {
+        let text = read(SKILL);
+        let mut others = Vec::new();
+        for block in text.split("```bash\n").skip(1) {
+            for line in block.lines().take_while(|line| *line != "```") {
+                if !line.starts_with("excerpt ") {
+                    others.push(line);
+                }
+            }
+        }
+        assert_eq!(others, Vec::<&str>::new());
+    }
+
+    #[test]
     fn when_the_readme_is_read_then_it_shows_every_reading_command() {
         let shown = commands(&read(README));
         assert_shows_every_reading(README, &shown);
