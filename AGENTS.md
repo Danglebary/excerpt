@@ -2,7 +2,7 @@
 
 A static Rust binary that prints a source file's outline, one of its items whole by name or by line, the items holding a range of lines, or the lines that use a name beneath the items holding them, and a Claude Code plugin (a skill and two hooks) that routes agents to it. `README.md` says what it is for; `excerpt --help`, generated from `src/report/mod.rs`, is the grammar.
 
-The engineering style guide at `~/.claude/CLAUDE.md` governs. This file states only what is specific to this repository.
+This file states only what is specific to this repository.
 
 ## Running things
 
