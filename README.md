@@ -1,5 +1,7 @@
 # excerpt
 
+Prints Rust and TypeScript code by item: a file's outline, one item whole, or each use of a name.
+
 Coding agents read code from Bash in two steps: `grep -n` to find the line a function starts on, then `sed -n 330,478p` to print a range they guess. The guess misses both ways. A range that stops short cuts the function off and costs another read, and a range that runs long fills the context with code nobody asked for. In my personal homelab server's Claude Code sessions through 2026-10-10, agents printed 2,846 line ranges with `sed -n`, 1,108 of them from Rust files; 1,170 times a `grep -n` call was followed directly by a `sed -n` call, and 200 range reads re-read a file within three calls of the last, starting inside or just past the range before.
 
 excerpt reads by item instead. It parses Rust and TypeScript with [tree-sitter](https://tree-sitter.github.io) and answers in one call what a file or directory declares, what one item says, from the first doc comment above it to its last line, or where a name is used, each use beneath the item holding it.
