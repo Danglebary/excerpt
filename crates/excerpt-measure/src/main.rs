@@ -3,7 +3,7 @@
 //! tables the library rendered.
 
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -176,27 +176,29 @@ fn written_since(found: &Found, window: Window) -> bool {
 }
 
 fn emit(output: &str, messages: &str, intended: Exit) -> Exit {
-    let mut exit = intended;
-    if !output.is_empty() {
-        let written = io::stdout().lock().write_all(output.as_bytes());
-        if failed_for_a_reader(written) {
-            exit = Exit::Failed;
-        }
+    let (exit, note) = match delivery_failure(io::stdout(), output) {
+        None => (intended, String::new()),
+        Some(error) => (Exit::Failed, answer_unprinted(&error)),
+    };
+    let told = format!("{messages}{note}");
+    match delivery_failure(io::stderr(), &told) {
+        None => exit,
+        Some(_) => Exit::Failed,
     }
-    if !messages.is_empty() {
-        let written = io::stderr().lock().write_all(messages.as_bytes());
-        if failed_for_a_reader(written) {
-            exit = Exit::Failed;
-        }
-    }
-    exit
 }
 
-/// Whether a write failed while its reader was still reading; a closed pipe means the
-/// reader took what it wanted, as `| head` does.
-fn failed_for_a_reader(written: io::Result<()>) -> bool {
-    match written {
-        Ok(()) => false,
-        Err(error) => error.kind() != io::ErrorKind::BrokenPipe,
+fn delivery_failure(mut stream: impl Write, text: &str) -> Option<io::Error> {
+    let written = stream.write_all(text.as_bytes());
+    let delivered = written.and_then(|()| stream.flush());
+    match delivered {
+        Ok(()) => None,
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => None,
+        Err(error) => Some(error),
     }
+}
+
+fn answer_unprinted(error: &io::Error) -> String {
+    format!(
+        "excerpt-measure: could not print the answer: {error}; send standard output where all of it can be written\n"
+    )
 }

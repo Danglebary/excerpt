@@ -895,6 +895,8 @@ mod given_the_command_line {
     use std::os::unix::ffi::OsStrExt as _;
     use std::process::Command;
 
+    const UNPRINTED: &str = "excerpt: could not print the answer: ";
+
     #[test]
     fn when_the_arguments_are_malformed_then_it_exits_64_pointing_at_the_help() {
         let scratch = Scratch::new();
@@ -918,6 +920,21 @@ mod given_the_command_line {
             assert_eq!(stdout, "", "{command}");
             assert!(stderr.contains("'--unknown'"), "{command}: {stderr}");
         }
+    }
+
+    #[test]
+    fn when_its_reader_leaves_before_the_end_then_it_exits_0_saying_nothing() {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+
+        let output = Command::new(env!("CARGO_BIN_EXE_excerpt"))
+            .arg("--help")
+            .stdout(writer)
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!((output.status.code(), stderr.as_str()), (Some(0), ""));
     }
 
     #[test]
@@ -958,19 +975,21 @@ mod given_the_command_line {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn when_its_help_or_version_cannot_be_written_then_it_exits_3() {
-        for word in ["--help", "--version"] {
+    fn when_its_answer_cannot_be_written_then_it_exits_3_saying_so() {
+        for word in ["--help", "--version", "brief"] {
             let full = fs::OpenOptions::new()
                 .write(true)
                 .open("/dev/full")
                 .unwrap();
-            let status = Command::new(env!("CARGO_BIN_EXE_excerpt"))
+            let output = Command::new(env!("CARGO_BIN_EXE_excerpt"))
                 .arg(word)
                 .stdout(full)
-                .status()
+                .output()
                 .unwrap();
 
-            assert_eq!(status.code(), Some(3), "{word}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.code(), Some(3), "{word}");
+            assert!(stderr.starts_with(UNPRINTED), "{word}: {stderr}");
         }
     }
 

@@ -316,6 +316,8 @@ mod given_no_store {
 
 mod given_the_command_line {
     use super::*;
+    use std::fs;
+    use std::process::Command;
 
     const EXIT_USAGE: i32 = 64;
 
@@ -329,6 +331,28 @@ mod given_the_command_line {
         assert_eq!(stdout, "");
         assert!(
             stderr.ends_with("Run `excerpt-measure --help` for the grammar.\n"),
+            "{stderr}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn when_its_answer_cannot_be_written_then_it_exits_1_saying_so() {
+        let full = fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/full")
+            .unwrap();
+
+        let output = Command::new(env!("CARGO_BIN_EXE_excerpt-measure"))
+            .arg("--help")
+            .stdout(full)
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(
+            stderr.starts_with("excerpt-measure: could not print the answer: "),
             "{stderr}"
         );
     }
