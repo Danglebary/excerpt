@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 # The guard's verdicts, its bound, and the languages it reads, at the commit being built,
 # so a figure and the verdicts it counts come from one tree.
-excerpt = { path = ".." }
+excerpt = { path = "../excerpt" }
 # Claude Code's transcripts: finding them, reading their lines under bounds, reading each
 # line into a record, and pairing each tool call with its result.
 claude-code-transcript = { git = "https://github.com/Danglebary/claude-code-transcript", tag = "v0.1.0" }
@@ -20,6 +20,14 @@ claude-code-transcript = { git = "https://github.com/Danglebary/claude-code-tran
 jiff = { version = "0.2.38", default-features = false, features = ["std"] }
 # A tool call's input is JSON, its fields each tool's own.
 serde_json = "1.0.152"
+
+[lib]
+bench = false
+
+[[bin]]
+name = "excerpt-measure"
+path = "src/main.rs"
+bench = false
 
 [lints]
 workspace = true

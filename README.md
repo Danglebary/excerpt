@@ -79,7 +79,7 @@ The binary, from the latest release (Linux, x86_64 and aarch64):
 curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/Danglebary/excerpt/main/install.sh | sh
 ```
 
-It installs to `~/.local/bin`, or to `$EXCERPT_INSTALL_DIR`. With Nix, `nix profile install github:Danglebary/excerpt`; with cargo, `cargo install --locked --git https://github.com/Danglebary/excerpt`.
+It installs to `~/.local/bin`, or to `$EXCERPT_INSTALL_DIR`. With Nix, `nix profile install github:Danglebary/excerpt`; with cargo, `cargo install --locked --git https://github.com/Danglebary/excerpt excerpt-cli`.
 
 The Claude Code plugin, once the binary is on `PATH`, adds a skill that teaches agents excerpt's commands and two hooks that hold them to it:
 
@@ -121,7 +121,7 @@ The second hook runs `excerpt brief` as each subagent starts. It adds the `outli
 
 `just check` is the gate: the format check, clippy with every warning denied, the tests, and Claude Code's plugin validator. The toolchain is the one `rust-toolchain.toml` pins; the flake's shell provides it, and the recipes enter that shell themselves.
 
-A release is cut by raising `version` in `Cargo.toml` and in `claude-code/excerpt/.claude-plugin/plugin.json` (a test holds the two equal) and merging to `main`; the release workflow builds and publishes it.
+A release is cut by raising `version` in `crates/excerpt/Cargo.toml`, `crates/excerpt-cli/Cargo.toml`, and `claude-code/excerpt/.claude-plugin/plugin.json` (a test holds the two equal) and merging to `main`; the release workflow builds and publishes it.
 
 ## License
 

@@ -52,10 +52,9 @@
             pkgs.samply
           ];
         };
-      # The binary, built by the pinned toolchain from the manifest, its lock, the crate's
-      # sources, the benches, whose files cargo reads to parse a manifest declaring them,
-      # and the workspace's other member, whose manifest and targets cargo reads to load
-      # the workspace. The tests are the gate's, so the build runs none.
+      # The binary, built by the pinned toolchain from the manifest, its lock, and every
+      # crate, whose manifests and targets cargo reads to load the workspace. The tests are
+      # the gate's, so the build runs none.
       packageFor =
         system:
         let
@@ -66,7 +65,7 @@
             rustc = toolchain;
           };
           fileset = pkgs.lib.fileset;
-          manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
+          manifest = builtins.fromTOML (builtins.readFile ./crates/excerpt-cli/Cargo.toml);
         in
         rustPlatform.buildRustPackage {
           pname = "excerpt";
@@ -76,10 +75,7 @@
             fileset = fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
-              ./benches
-              ./src
-              ./measure/Cargo.toml
-              ./measure/src
+              ./crates
             ];
           };
           # A git dependency's sources are fetched by their hash, which a build refuses to
@@ -88,6 +84,7 @@
             lockFile = ./Cargo.lock;
             outputHashes."claude-code-transcript-0.1.0" = "sha256-2XdZlgKdsKRRgc8UWKqV5L1oferi/HuzAvEghqN5YQU=";
           };
+          cargoBuildFlags = [ "--package=excerpt-cli" ];
           doCheck = false;
           meta.mainProgram = "excerpt";
         };

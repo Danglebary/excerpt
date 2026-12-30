@@ -3,7 +3,9 @@ mod support {
     use std::path::Path;
 
     pub fn read(relative: &str) -> String {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(relative);
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(relative);
         std::fs::read_to_string(path).unwrap()
     }
 

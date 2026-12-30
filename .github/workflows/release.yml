@@ -65,7 +65,7 @@ jobs:
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
           CC_aarch64_unknown_linux_musl: musl-gcc
-        run: cargo build --locked --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --package excerpt-cli --target ${{ matrix.target }}
       - name: Package
         run: |
           staging="excerpt-${{ matrix.target }}"

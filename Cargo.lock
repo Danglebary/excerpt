@@ -249,7 +249,6 @@ name = "excerpt"
 version = "0.7.1"
 dependencies = [
  "criterion",
- "ignore",
  "mimalloc",
  "serde_json",
  "tree-sitter",
@@ -257,6 +256,17 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "unicode-ident",
+]
+
+[[package]]
+name = "excerpt-cli"
+version = "0.7.1"
+dependencies = [
+ "criterion",
+ "excerpt",
+ "ignore",
+ "mimalloc",
+ "serde_json",
 ]
 
 [[package]]
