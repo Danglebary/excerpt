@@ -14,7 +14,7 @@ This file states only what is specific to this repository.
 
 `excerpt-measure` reads transcripts through `claude-code-transcript`, a git dependency pinned to a release tag of github.com/Danglebary/claude-code-transcript. Moving the pin changes the tag in the root `Cargo.toml` and the `outputHashes` entry in `flake.nix`, which the first package build after the move fails on, printing the hash to set. The flake's shell has cargo fetch git dependencies through `git`, so a machine whose git configuration rewrites GitHub's https URLs to ssh fetches with its own credentials.
 
-The toolchain is pinned once, in `rust-toolchain.toml`, which both the flake and CI's rustup read. The grammars are C that cargo compiles through the `cc` crate, so a build needs a C compiler; the flake's shell and its package build carry one, and so do CI's runners.
+The toolchain is pinned once, in `rust-toolchain.toml`, which the flake reads, and rustup in the CI jobs that build for musl. The grammars are C that cargo compiles through the `cc` crate, so a build needs a C compiler; the flake's shell and its package build carry one, and so do CI's runners.
 
 ## Shape
 
@@ -38,4 +38,4 @@ The README's measured problem comes from this machine's Claude Code transcripts:
 
 ## Releases
 
-Raise `version` in `Cargo.toml` and in `claude-code/excerpt/.claude-plugin/plugin.json` together and merge to `main`. `.github/workflows/release.yml` publishes a release when the version has no release yet and builds nothing otherwise. Archives are named by target alone, which `install.sh` depends on.
+Raise `version` under `[workspace.package]` in `Cargo.toml` and in `claude-code/excerpt/.claude-plugin/plugin.json` together and merge to `main`. Once every check passes on `main`, `.github/workflows/ci.yml` publishes a release when the version has none yet, and builds nothing otherwise. Archives are named by target alone, which `install.sh` depends on.
