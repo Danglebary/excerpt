@@ -389,6 +389,11 @@ mod given_a_heredoc_whose_opening_line_goes_on {
             "cat > notes.md <<'EOF'; ls | rg b | wc\ncat a.rs\nEOF",
             "cat > notes.md <<'EOF'; ls | rg b | wc\n$(cat a.rs)\nEOF",
             "cat > notes.md <<-'EOF' && ls | rg b | wc; ls\n\tcat a.rs\n\tEOF",
+            "cat <<'EOF' | sort | uniq | wc -l\ncat a.rs\nEOF\nls 2>&1\ngit commit -F - <<'EOF'\nx\nEOF",
+            "cat > b.sh <<'EOF'\n EOF\ncat a.ts\nEOF",
+            "cat > b.sh <<'EOF'\nEOF \ncat a.ts\nEOF",
+            "cat > b.sh <<'EOF'\nEOF;\ncat a.ts\nEOF",
+            "cat > notes.md <<'EOF'; git commit -m \"one\n\ntwo\" | rg b | wc; ls\ncat a.rs\nEOF",
         ]);
     }
 
@@ -423,7 +428,50 @@ mod given_a_heredoc_whose_opening_line_goes_on {
                 "cat > c.md <<'A'; ls | rg b | wc\ncat <<'B'\ncat b.rs\nB\nA\ncat a.rs",
                 denied(Reader::Cat, "a.rs"),
             ),
+            (
+                "tee n.md <<EOF; ls n.md &\nnote\nEOF\nsed -n 1,20p a.rs",
+                denied(Reader::SedRange, "a.rs"),
+            ),
+            (
+                "cat > c.md <<'EOF'; ls | rg b | wc # it's one\ncat b.rs\nEOF\ncat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "cat > c.md <<'EOF'; ls | rg 'b\\' | wc\ncat b.rs\nEOF\ncat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "cat > c.md <<E\"O\"F && ls | rg b | wc; ls\ncat b.rs\nEOF\ncat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
         ]);
+    }
+
+    #[test]
+    fn when_a_quoted_line_break_stands_in_its_opening_line_then_the_line_goes_on_past_it() {
+        assert_rows(&[
+            (
+                "splice <<'EOF'; git commit -m \"one\n\ntwo\"; sed -n 1,20p a.rs\n=== b.rs\nEOF",
+                denied(Reader::SedRange, "a.rs"),
+            ),
+            (
+                "splice <<'EOF'; git commit -m 'one \"\n\ntwo'; sed -n 1,20p a.rs\n=== b.rs\nEOF",
+                denied(Reader::SedRange, "a.rs"),
+            ),
+            (
+                "splice <<'EOF'; git commit -m x#'one\n\ntwo'; sed -n 1,20p a.rs\n=== b.rs\nEOF",
+                denied(Reader::SedRange, "a.rs"),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_a_redirect_follows_a_separator_then_it_is_read_by_the_command_it_stands_in() {
+        assert_allowed(&["sort <<'EOF' | cat;wc -l < a.rs\nx\nEOF"]);
+        assert_rows(&[(
+            "sort <<'EOF' | wc;cat < a.rs\nx\nEOF",
+            denied(Reader::Cat, "a.rs"),
+        )]);
     }
 
     #[test]

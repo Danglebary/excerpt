@@ -313,6 +313,20 @@ struct FileRedirect<'n, 't> {
     destination: Vec<Node<'n>>,
 }
 
+impl FileRedirect<'_, '_> {
+    fn stands_in(&self, commands: &[Vec<Node<'_>>], index: usize) -> bool {
+        let Some(destination) = self.destination.first() else {
+            unreachable!("a redirect read apart names its destination");
+        };
+        let owner = commands.iter().rposition(|words| {
+            words
+                .first()
+                .is_some_and(|first| first.start_byte() < destination.start_byte())
+        });
+        owner.unwrap_or(0) == index
+    }
+}
+
 struct Document<'t> {
     text: &'t str,
     node_count: usize,
@@ -366,34 +380,48 @@ struct ClimbStep<'n> {
 fn judge(document: &Document<'_>, command: Node<'_>) -> Option<Denial> {
     assert_eq!(command.kind(), "command", "only a simple command is judged");
     let source = document.text;
-    if sends_output_to_file(document, command) {
-        return None;
+    let commands = word_nodes(command, document);
+    for (index, nodes) in commands.iter().enumerate() {
+        let words = words(nodes, source);
+        let Some((reader, operands)) = line_read(&words) else {
+            continue;
+        };
+        let named = operands.into_iter().find(|word| word.is_source());
+        let path = named.map(|word| word.text).or_else(|| {
+            let redirects = inputs(command, source);
+            let own = redirects
+                .iter()
+                .filter(|redirect| redirect.stands_in(&commands, index));
+            own.map(|redirect| Word::of(&redirect.destination, source))
+                .find(Word::is_source)
+                .map(|word| word.text)
+        });
+        if let Some(path) = path {
+            if sends_output_to_file(document, command) {
+                return None;
+            }
+            return Some(Denial {
+                reader,
+                path: path.to_owned(),
+            });
+        }
     }
-    let commands = commands_in(command, document);
-    let (own, taken_in) = commands.split_first()?;
-    let inputs = inputs(command, source);
-    judge_words(own, &inputs).or_else(|| taken_in.iter().find_map(|words| judge_words(words, &[])))
+    None
 }
 
-fn judge_words(words: &[Word<'_>], inputs: &[Word<'_>]) -> Option<Denial> {
+fn line_read<'w, 't>(words: &'w [Word<'t>]) -> Option<(Reader, Vec<&'w Word<'t>>)> {
     let (program, arguments) = program(words)?;
-    let (reader, read) = match program {
-        "sed" | "gsed" => (Reader::SedRange, sed_line_range_read(arguments)?),
-        "awk" | "gawk" | "mawk" | "nawk" => (Reader::AwkRange, awk_line_range_read(arguments)?),
-        "head" => (Reader::Head, operands(arguments)),
-        "tail" if follows(arguments) => return None,
-        "tail" => (Reader::Tail, operands(arguments)),
-        "cat" => (Reader::Cat, operands(arguments)),
-        _ => return None,
-    };
-    let path = read
-        .into_iter()
-        .chain(inputs.iter())
-        .find(|word| word.is_source())?;
-    Some(Denial {
-        reader,
-        path: path.text.to_owned(),
-    })
+    match program {
+        "sed" | "gsed" => Some((Reader::SedRange, sed_line_range_read(arguments)?)),
+        "awk" | "gawk" | "mawk" | "nawk" => {
+            Some((Reader::AwkRange, awk_line_range_read(arguments)?))
+        }
+        "head" => Some((Reader::Head, operands(arguments))),
+        "tail" if follows(arguments) => None,
+        "tail" => Some((Reader::Tail, operands(arguments))),
+        "cat" => Some((Reader::Cat, operands(arguments))),
+        _ => None,
+    }
 }
 
 fn simple_command(command: Node<'_>, document: &Document<'_>) -> Option<SimpleCommand> {
@@ -744,8 +772,8 @@ struct Part<'n> {
 
 fn parts<'n>(command: Node<'n>, name: Node<'n>) -> Vec<Part<'n>> {
     assert!(
-        name.parent() == Some(command),
-        "the name is the command's own"
+        name.start_byte() >= command.start_byte(),
+        "the name stands inside its command"
     );
     let mut found = Vec::new();
     let mut cursor = command.walk();
@@ -845,9 +873,7 @@ fn is_assignment(word: &str) -> bool {
     starts && characters.all(|next| next.is_ascii_alphanumeric() || next == '_')
 }
 
-/// The files redirected into a simple command's standard input, by its own redirects or
-/// by those of the statement it is the body of.
-fn inputs<'t>(command: Node<'_>, source: &'t str) -> Vec<Word<'t>> {
+fn inputs<'n, 't>(command: Node<'n>, source: &'t str) -> Vec<FileRedirect<'n, 't>> {
     let mut redirects = file_redirects(command, source);
     if let Some(parent) = command.parent() {
         if parent.kind() == "redirected_statement" {
@@ -856,15 +882,9 @@ fn inputs<'t>(command: Node<'_>, source: &'t str) -> Vec<Word<'t>> {
             }
         }
     }
-    let mut found = Vec::new();
-    for redirect in redirects {
-        if redirect.operator == "<" {
-            if redirect.descriptor.is_none() {
-                found.push(Word::of(&redirect.destination, source));
-            }
-        }
-    }
-    found
+    redirects.retain(|redirect| redirect.operator == INPUT_OPERATOR);
+    redirects.retain(|redirect| redirect.descriptor.is_none());
+    redirects
 }
 
 fn sends_output_to_file(document: &Document<'_>, command: Node<'_>) -> bool {

@@ -1,3 +1,4 @@
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -6,7 +7,7 @@ use tree_sitter::{Node, Tree};
 use super::{advance, node_text};
 
 const TAB_STRIPPING_OPERATOR: &str = "<<-";
-const QUOTES: [char; 3] = ['\'', '"', '\\'];
+const WORD_ENDS: [char; 10] = [' ', '\t', '\n', ';', '&', '|', '<', '>', '(', ')'];
 
 pub(super) struct HeredocText {
     span: Range<usize>,
@@ -19,9 +20,6 @@ impl HeredocTexts {
     pub(super) fn of(tree: &Tree, source: &str) -> Self {
         let root = tree.root_node();
         let mut texts: Vec<HeredocText> = Vec::new();
-        if !root.has_error() {
-            return Self(texts);
-        }
         let node_count = root.descendant_count();
         let mut cursor = tree.walk();
         for _ in 0..=node_count {
@@ -55,17 +53,16 @@ impl HeredocText {
             "heredoc_start",
             "a heredoc's text stands below the word that opens it"
         );
-        let written = node_text(start, source);
-        let delimiter = written.replace(QUOTES, "");
+        let delimiter = Delimiter::of(node_text(start, source));
         let (Some(ahead), Some(opening)) = (
             source.get(..start.start_byte()),
-            source.get(start.end_byte()..),
+            source.get(start.start_byte()..),
         ) else {
             unreachable!("nodes of a parsed string start and end on whole characters of it");
         };
         let strips_tabs = ahead.trim_end().ends_with(TAB_STRIPPING_OPERATOR);
-        let line_length = line_length(opening);
-        let Some(line_end) = start.end_byte().checked_add(line_length) else {
+        let line_length = opening_line_length(opening);
+        let Some(line_end) = start.start_byte().checked_add(line_length) else {
             unreachable!("a line of a string ends within it");
         };
         let first = line_end.max(earliest);
@@ -84,7 +81,7 @@ impl HeredocText {
             } else {
                 bare
             };
-            if word == delimiter {
+            if word == delimiter.word {
                 break;
             }
         }
@@ -94,7 +91,7 @@ impl HeredocText {
         );
         Self {
             span: first..end,
-            runs_substitutions: written == delimiter,
+            runs_substitutions: !delimiter.is_quoted,
         }
     }
 
@@ -127,16 +124,85 @@ impl HeredocText {
     }
 }
 
-fn line_length(text: &str) -> usize {
-    let mut length: usize = 0;
-    for line in text.split_inclusive('\n') {
-        let Some(longer) = length.checked_add(line.len()) else {
-            unreachable!("a line of a string ends within it");
-        };
-        length = longer;
-        if !line.ends_with("\\\n") {
-            return length;
+struct Delimiter {
+    word: String,
+    is_quoted: bool,
+}
+
+impl Delimiter {
+    fn of(written: &str) -> Self {
+        let mut word = String::new();
+        let mut is_quoted = false;
+        let mut quote = Quote::None;
+        let mut characters = written.chars();
+        while let Some(character) = characters.next() {
+            let next = quote.after(character);
+            if next != quote {
+                quote = next;
+                is_quoted = true;
+            } else if quote.reads_escapes() && character == '\\' {
+                word.extend(characters.next());
+                is_quoted = true;
+            } else if quote == Quote::None && WORD_ENDS.contains(&character) {
+                break;
+            } else {
+                word.push(character);
+            }
+        }
+        assert!(
+            word.len() <= written.len(),
+            "a delimiter only loses its quotes"
+        );
+        Self { word, is_quoted }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quote {
+    None,
+    Single,
+    Double,
+}
+
+impl Quote {
+    const fn after(self, character: char) -> Self {
+        match (self, character) {
+            (Self::None, '\'') => Self::Single,
+            (Self::None, '"') => Self::Double,
+            (Self::Single, '\'') | (Self::Double, '"') => Self::None,
+            _ => self,
         }
     }
-    length
+
+    const fn reads_escapes(self) -> bool {
+        match self {
+            Self::None | Self::Double => true,
+            Self::Single => false,
+        }
+    }
+}
+
+fn opening_line_length(text: &str) -> usize {
+    let mut quote = Quote::None;
+    let mut is_at_word_start = false;
+    let mut characters = text.char_indices();
+    while let Some((index, character)) = characters.next() {
+        let Some(rest) = text.get(index..) else {
+            unreachable!("a character starts on a boundary of its string");
+        };
+        let ends_line = character == '\n' || (character == '#' && is_at_word_start);
+        if quote == Quote::None && ends_line {
+            let last = rest.split_inclusive('\n').next().unwrap_or(rest);
+            let Some(length) = index.checked_add(last.len()) else {
+                unreachable!("a line of a string ends within it");
+            };
+            return length;
+        }
+        if quote.reads_escapes() && character == '\\' {
+            characters.next();
+        }
+        quote = quote.after(character);
+        is_at_word_start = WORD_ENDS.contains(&character);
+    }
+    text.len()
 }
