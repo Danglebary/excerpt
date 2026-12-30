@@ -6,6 +6,7 @@ pub mod cli;
 pub mod guard;
 pub mod item;
 pub mod language;
+pub mod place;
 pub mod query;
 pub mod report;
 pub mod select;

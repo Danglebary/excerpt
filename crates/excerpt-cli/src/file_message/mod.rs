@@ -1,4 +1,4 @@
-use excerpt::cli::Place;
+use excerpt::place::Place;
 use excerpt::report::{self, Skip};
 
 pub fn no_sources(paths: &[String]) -> String {

@@ -5,10 +5,11 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-use crate::cli::{Place, UsageFault};
+use crate::cli::UsageFault;
 use crate::guard::{Denial, Reader, Rewrite, SUBAGENT_READ_LINES_MAX, shell_word};
 use crate::item::{Item, Lines, Outline};
 use crate::language::{EXTENSIONS, Language};
+use crate::place::{Place, PlaceFault};
 use crate::query::QueryFault;
 use crate::select::{ITEM_LINES_MAX, KEPT_MATCHES_MAX, PRINTED_MATCHES_MAX, Reached};
 use crate::uses::{Enclosing, Extent, Name, USE_LINE_BYTES_MAX, UseLine, Uses};
@@ -897,17 +898,17 @@ pub fn usage_fault(fault: &UsageFault) -> String {
         UsageFault::PlaceAndAll => {
             "a place names one item, so show takes no --all with it".to_owned()
         }
-        UsageFault::PlaceLine(word) => {
+        UsageFault::Place(PlaceFault::NoLine(word)) => {
             format!("`{word}` names no line of a file; lines are numbered from 1")
         }
-        UsageFault::PlaceRange(word) => {
+        UsageFault::Place(PlaceFault::BackwardRange(word)) => {
             format!("`{word}` names a range that ends before it starts")
         }
         UsageFault::MissingUsesName => "uses needs the name whose uses to find".to_owned(),
         UsageFault::AfterValueMissing => {
             "--after needs the place a page ended at, written PATH:LINE".to_owned()
         }
-        UsageFault::AfterValueMalformed(word) => {
+        UsageFault::Place(PlaceFault::NotAPlace(word)) => {
             format!("`{word}` is not a place written PATH:LINE, its line numbered from 1")
         }
         UsageFault::AfterRepeated => "uses takes one --after".to_owned(),

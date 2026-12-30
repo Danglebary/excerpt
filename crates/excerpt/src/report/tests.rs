@@ -1,5 +1,4 @@
 use super::*;
-use crate::cli::Place;
 use crate::item::{Item, Kind, Lines};
 
 fn item(kind: Kind, path: &[&str], first: usize, last: usize) -> Item {
@@ -536,14 +535,17 @@ mod given_a_usage_fault {
     #[test]
     fn when_a_place_names_no_line_then_the_message_says_lines_count_from_1() {
         assert_eq!(
-            usage_fault(&UsageFault::PlaceLine("src/lib.rs:0".to_owned())),
+            usage_fault(&UsageFault::Place(PlaceFault::NoLine(
+                "src/lib.rs:0".to_owned()
+            ))),
             "excerpt: `src/lib.rs:0` names no line of a file; lines are numbered from 1\nRun `excerpt --help` for the grammar.\n"
         );
     }
 
     #[test]
     fn when_a_range_ends_before_it_starts_then_the_message_says_so() {
-        let message = usage_fault(&UsageFault::PlaceRange("a.rs:7-5".to_owned()));
+        let fault = PlaceFault::BackwardRange("a.rs:7-5".to_owned());
+        let message = usage_fault(&UsageFault::Place(fault));
 
         assert!(
             message.contains("`a.rs:7-5` names a range that ends before it starts"),
@@ -570,7 +572,9 @@ mod given_a_usage_fault {
     #[test]
     fn when_after_is_given_a_malformed_value_then_the_message_names_it_and_its_shape() {
         assert_eq!(
-            usage_fault(&UsageFault::AfterValueMalformed("src/a.rs:0".to_owned())),
+            usage_fault(&UsageFault::Place(PlaceFault::NotAPlace(
+                "src/a.rs:0".to_owned()
+            ))),
             "excerpt: `src/a.rs:0` is not a place written PATH:LINE, its line numbered from 1\nRun `excerpt --help` for the grammar.\n"
         );
     }

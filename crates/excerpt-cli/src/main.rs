@@ -5,10 +5,11 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use excerpt::cli::{self, Command, Place, RangePlace};
+use excerpt::cli::{self, Command};
 use excerpt::guard::{self, Denial, ReadCall, ReadScreen, Verdict};
 use excerpt::item::{self, Outline};
 use excerpt::language::Language;
+use excerpt::place::{Place, RangePlace};
 use excerpt::query::{self, Answer};
 use excerpt::report::{
     self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, RangeView, Resumed, SideBySide, Skip,
