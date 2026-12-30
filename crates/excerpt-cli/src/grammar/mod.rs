@@ -81,6 +81,11 @@ pub enum UsageFault {
     PlaceAndAll,
 }
 
+pub fn operand_tip(word: &str) -> String {
+    assert!(!word.is_empty(), "a word taken for a flag holds its hyphen");
+    format!("to pass '{word}' as a value, use '-- {word}' after every option")
+}
+
 pub fn usage_fault(fault: &UsageFault) -> String {
     let problem = match fault {
         UsageFault::Place(PlaceFault::NoLine(word)) => {

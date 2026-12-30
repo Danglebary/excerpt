@@ -3,6 +3,8 @@ mod tests;
 
 use std::ffi::OsString;
 
+use clap::builder::StyledStr;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Parser, Subcommand};
 use excerpt::place::{Place, RangePlace, Subject};
 
@@ -11,6 +13,9 @@ use crate::grammar::{self, GRAMMAR, UsageFault};
 pub const TOOL: &str = "excerpt";
 
 const WORKING_DIRECTORY: &str = ".";
+const SHORT_FLAG_OPENING: char = '-';
+const LONG_FLAG_OPENING: &str = "--";
+const FLAG_VALUE_SEPARATOR: char = '=';
 
 #[derive(Debug, Parser)]
 #[command(
@@ -137,6 +142,7 @@ pub fn answer(arguments: &[OsString]) -> Answer {
             },
         },
         Err(error) => {
+            let error = naming_the_whole_word(error, arguments);
             let text = error.render().to_string();
             if error.use_stderr() {
                 Answer::Usage { text }
@@ -152,6 +158,67 @@ pub fn answer(arguments: &[OsString]) -> Answer {
         Answer::Run { .. } => {}
     }
     answer
+}
+
+fn naming_the_whole_word(mut error: clap::Error, arguments: &[OsString]) -> clap::Error {
+    let Some(ContextValue::String(part)) = error.get(ContextKind::InvalidArg) else {
+        return error;
+    };
+    let part = part.clone();
+    let Some(word) = refused_word(&part, arguments) else {
+        return error;
+    };
+    let is_a_whole_long_flag = word == part && word.starts_with(LONG_FLAG_OPENING);
+    if is_a_whole_long_flag {
+        return error;
+    }
+    if let Some(ContextValue::StyledStrs(tips)) = error.get(ContextKind::Suggested) {
+        let tip_for_the_part = format!("to pass '{part}' as a value, use '-- {part}'");
+        let mut tips = tips.clone();
+        for tip in &mut tips {
+            if tip.to_string() == tip_for_the_part {
+                *tip = StyledStr::from(grammar::operand_tip(word));
+            }
+        }
+        error.insert(ContextKind::Suggested, ContextValue::StyledStrs(tips));
+    }
+    let whole = ContextValue::String(word.to_owned());
+    error.insert(ContextKind::InvalidArg, whole);
+    error
+}
+
+fn refused_word<'arguments>(
+    part: &str,
+    arguments: &'arguments [OsString],
+) -> Option<&'arguments str> {
+    for (index, argument) in arguments.iter().enumerate() {
+        let Some(word) = argument.to_str() else {
+            continue;
+        };
+        if !opens_with_flag(word, part) {
+            continue;
+        }
+        let Some(up_to_the_word) = arguments.get(..=index) else {
+            unreachable!("the word is one of the arguments");
+        };
+        if let Err(error) = Arguments::try_parse_from(up_to_the_word) {
+            if error.kind() == ErrorKind::UnknownArgument {
+                return Some(word);
+            }
+        }
+    }
+    None
+}
+
+fn opens_with_flag(word: &str, flag: &str) -> bool {
+    let Some(rest) = word.strip_prefix(flag) else {
+        return false;
+    };
+    if flag.starts_with(LONG_FLAG_OPENING) {
+        rest.is_empty() || rest.starts_with(FLAG_VALUE_SEPARATOR)
+    } else {
+        flag.starts_with(SHORT_FLAG_OPENING)
+    }
 }
 
 fn command_of(form: Form) -> Result<Command, UsageFault> {

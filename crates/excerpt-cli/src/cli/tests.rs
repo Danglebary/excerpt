@@ -96,7 +96,7 @@ mod given_outline {
     #[test]
     fn when_parsed_holding_a_flag_then_it_is_refused() {
         assert!(refusal(&["outline", "--all", "src"]).contains("'--all'"));
-        assert!(refusal(&["outline", "src", "-x.rs"]).contains("'-x'"));
+        assert!(refusal(&["outline", "src", "-x.rs"]).contains("'-x.rs'"));
     }
 
     #[test]
@@ -159,7 +159,7 @@ mod given_show {
     #[test]
     fn when_parsed_holding_an_unknown_flag_then_it_is_refused() {
         assert!(refusal(&["show", "-n", "plan"]).contains("'-n'"));
-        assert!(refusal(&["show", "-12", "src"]).contains("'-1'"));
+        assert!(refusal(&["show", "-12", "src"]).contains("'-12'"));
         assert!(refusal(&["show", "--al", "plan"]).contains("'--al'"));
     }
 
@@ -255,6 +255,59 @@ mod given_a_place {
         assert_eq!(
             parsed(&["show", "src/plan.rs:0"]),
             refused(&UsageFault::Place(fault))
+        );
+    }
+}
+
+mod given_an_unknown_word_with_a_hyphen {
+    use super::*;
+
+    #[test]
+    fn when_refused_then_the_whole_word_is_named_with_a_tip_that_works() {
+        let rows: [(&[&str], &str, &[&str]); 8] = [
+            (&["outline"], "-x.rs", &[]),
+            (&["outline", "src"], "-x.rs", &["tests"]),
+            (&["outline"], "--x=y.rs", &[]),
+            (&["show"], "-x.rs", &["src"]),
+            (&["show", "--all", "plan"], "-x.rs", &[]),
+            (&["show"], "-12", &["src"]),
+            (&["uses"], "-x.rs", &["src"]),
+            (&["uses", "plan", "--after", "-x.rs:1"], "-x.rs", &[]),
+        ];
+        for (before, word, after) in rows {
+            let refused = [before, &[word], after].concat();
+            let followed = [before, &["--", word], after].concat();
+
+            let text = refusal(&refused);
+
+            let opening = format!(
+                "error: unexpected argument '{word}' found\n\n  tip: to pass '{word}' as a value, use '-- {word}' after every option\n"
+            );
+            assert!(text.starts_with(&opening), "{text}");
+            assert!(
+                matches!(parsed(&followed), Answer::Run { .. }),
+                "{followed:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn when_the_command_takes_no_value_then_the_whole_word_is_named_without_a_tip() {
+        for words in [&["guard", "-x.rs"][..], &["-x.rs", "show"][..]] {
+            let text = refusal(words);
+
+            assert!(text.contains("'-x.rs'"), "{text}");
+            assert!(!text.contains("tip:"), "{text}");
+        }
+    }
+
+    #[test]
+    fn when_a_whole_long_flag_is_refused_then_clap_s_own_tip_stands() {
+        let text = refusal(&["outline", "--unknown", "src"]);
+
+        assert!(
+            text.contains("tip: to pass '--unknown' as a value, use '-- --unknown'\n"),
+            "{text}"
         );
     }
 }
