@@ -385,6 +385,16 @@ struct Running {
     peak: usize,
 }
 
+mod given_the_bounds_the_program_s_tests_state_for_themselves {
+    use super::*;
+
+    #[test]
+    fn when_read_then_they_are_the_numbers_those_tests_state() {
+        assert_eq!(ATTEMPT_INPUT_BYTES_MAX, 262_144);
+        assert_eq!(WORKERS_MAX, 16);
+    }
+}
+
 mod given_an_input_size {
     use super::*;
 

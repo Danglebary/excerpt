@@ -144,6 +144,15 @@ mod given_a_hook_input {
     }
 }
 
+mod given_the_bound_the_program_s_tests_state_for_themselves {
+    use super::*;
+
+    #[test]
+    fn when_read_then_it_is_the_number_those_tests_state() {
+        assert_eq!(HOOK_INPUT_BYTES_MAX, 4_194_304);
+    }
+}
+
 mod given_a_hook_input_it_cannot_use {
     use super::*;
 
