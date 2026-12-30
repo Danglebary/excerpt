@@ -1,3 +1,5 @@
+use alloc::format;
+
 use super::*;
 
 fn parsed(words: &[&str]) -> Result<Command, UsageFault> {

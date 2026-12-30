@@ -1,3 +1,7 @@
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use crate::item::{self, Item, Kind, Outline};
 use crate::language::Language;
 

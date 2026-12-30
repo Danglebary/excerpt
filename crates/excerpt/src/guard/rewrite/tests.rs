@@ -1,3 +1,6 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use crate::guard::{Verdict, verdict};
 
 fn rewritten(command: &str) -> Option<String> {

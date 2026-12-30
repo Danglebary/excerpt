@@ -1,6 +1,10 @@
-use std::convert::Infallible;
-use std::ops::ControlFlow;
-use std::path::Path;
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::convert::Infallible;
+use core::ops::ControlFlow;
 
 use tree_sitter::{Node, Parser, Tree, TreeCursor};
 
@@ -445,7 +449,7 @@ impl<'t> Word<'t> {
     fn is_source(&self) -> bool {
         self.value
             .as_deref()
-            .is_some_and(|value| Language::of_path(Path::new(value)).is_some())
+            .is_some_and(|value| Language::of_path(value).is_some())
     }
 }
 
@@ -1458,7 +1462,7 @@ fn awk_print_terms(arguments: &str) -> Option<Vec<String>> {
         } else if character == '"' || character == ',' || character.is_whitespace() {
             is_in_string = character == '"';
             if !term.is_empty() {
-                terms.push(std::mem::take(&mut term));
+                terms.push(core::mem::take(&mut term));
             }
         } else {
             term.push(character);
@@ -1492,7 +1496,7 @@ pub fn read_screen(call: &ReadCall) -> ReadScreen {
             return ReadScreen::Allowed;
         }
     }
-    match Language::of_path(Path::new(&call.path)) {
+    match Language::of_path(&call.path) {
         Some(_) => ReadScreen::LineCountDecides,
         None => ReadScreen::Allowed,
     }

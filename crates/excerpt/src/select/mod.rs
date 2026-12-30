@@ -1,5 +1,6 @@
-use std::fmt;
-use std::ops::RangeInclusive;
+use alloc::vec::Vec;
+use core::fmt;
+use core::ops::RangeInclusive;
 
 use crate::item::{self, Item, Lines};
 

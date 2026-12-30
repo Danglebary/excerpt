@@ -1,3 +1,8 @@
+use alloc::borrow::ToOwned;
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
 use tree_sitter::Node;
 
 use super::{Grammar, Leaf, PATH_SEGMENTS_MAX, Reading, Unresolved, WrittenPath, node_text};

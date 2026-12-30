@@ -1,3 +1,8 @@
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec;
+
 use super::*;
 use crate::item::{Item, Kind, Lines};
 
@@ -287,7 +292,7 @@ mod given_a_line {
     use super::*;
     use crate::item::outline;
     use crate::language::Language;
-    use std::fmt::Write as _;
+    use core::fmt::Write as _;
 
     fn holding_in(text: &str, line: usize) -> Holding {
         let items = outline(Language::Rust, text).items;
@@ -453,7 +458,7 @@ mod given_a_range_of_a_file {
     use super::*;
     use crate::item::outline;
     use crate::language::Language;
-    use std::fmt::Write as _;
+    use core::fmt::Write as _;
 
     fn at(text: &str, range: LineRange) -> AtRange {
         let items = outline(Language::Rust, text).items;

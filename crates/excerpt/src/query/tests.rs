@@ -1,5 +1,7 @@
 //! The name a reader asks for: how its text parses, and which items it answers.
 
+use alloc::vec;
+
 use super::*;
 use crate::item::{Kind, Lines};
 

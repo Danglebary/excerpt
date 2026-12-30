@@ -767,6 +767,37 @@ mod given_paths_it_cannot_read {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn when_a_walked_file_s_name_is_not_utf8_then_it_exits_3_beside_the_files_it_read() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let scratch = Scratch::new();
+        scratch.write("a.rs", "fn plan() {}\n");
+        let source_name = OsStr::from_bytes(b"b\xff.rs");
+        let other_name = OsStr::from_bytes(b"c.rs\xff");
+        for name in [source_name, other_name] {
+            fs::write(scratch.root.join(name), "fn plan() {}\n").unwrap();
+        }
+        let commands: [&[&str]; 3] = [&["outline"], &["show", "plan"], &["uses", "plan"]];
+
+        for arguments in commands {
+            let (code, _, stderr) = run(&scratch, arguments);
+            let failures: Vec<&str> = stderr
+                .lines()
+                .filter(|line| line.starts_with("excerpt: could not read "))
+                .collect();
+
+            assert_eq!(code, 3, "{arguments:?}: {stderr}");
+            assert_eq!(failures.len(), 1, "{arguments:?}: {stderr}");
+            assert!(
+                failures[0].starts_with("excerpt: could not read b\u{fffd}.rs: "),
+                "{arguments:?}: {stderr}"
+            );
+        }
+    }
+
+    #[test]
     fn when_a_directory_holds_no_source_file_then_it_exits_1() {
         let scratch = Scratch::new();
         scratch.write("docs/guide.md", "# Guide\n");

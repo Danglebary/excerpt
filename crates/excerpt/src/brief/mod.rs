@@ -2,6 +2,9 @@
 //! into each subagent's context before its first prompt. Pure: the context in, the JSON
 //! Claude Code reads out.
 
+use alloc::format;
+use alloc::string::{String, ToString};
+
 /// The most characters of a hook's `additionalContext` Claude Code adds as written.
 ///
 /// A longer one is saved to a file, and the subagent sees its path and a preview.

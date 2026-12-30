@@ -1,3 +1,5 @@
+use alloc::format;
+
 use super::*;
 
 fn rows(language: Language, text: &str) -> Vec<String> {
@@ -312,7 +314,7 @@ fn outer() {
 
     #[test]
     fn when_outlined_then_modules_nested_past_the_bound_are_left_out() {
-        use std::fmt::Write as _;
+        use core::fmt::Write as _;
 
         let mut text = String::new();
         for depth in 0..=NESTING_DEPTH_MAX {

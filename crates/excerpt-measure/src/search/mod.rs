@@ -262,7 +262,7 @@ fn names_code_file(path: Option<&str>) -> bool {
     let Some(text) = path else {
         return false;
     };
-    let language = Language::of_path(Path::new(text));
+    let language = Language::of_path(text);
     language.is_some()
 }
 

@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::path::Path;
 
 use claude_code_transcript::calls::{
     Awaited, CALLS_AWAITING_MAX, Call, Completed, Paired, Pairing, calls_of, results_of,
@@ -431,7 +430,7 @@ fn counted(tool_use: &ToolUse) -> Option<Counted<'_>> {
         }
         READ_TOOL => {
             let path = tool_use.input.get("file_path").and_then(Value::as_str)?;
-            Language::of_path(Path::new(path)).map(|_| Counted::Read)
+            Language::of_path(path).map(|_| Counted::Read)
         }
         _ => None,
     }

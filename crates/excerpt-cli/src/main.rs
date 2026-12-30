@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use excerpt::brief;
@@ -142,7 +142,8 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (Exit, String)> {
             if !entry.file_type().is_some_and(|kind| kind.is_file()) {
                 continue;
             }
-            let Some(language) = Language::of_path(entry.path()) else {
+            let walked_path = entry.path().to_string_lossy();
+            let Some(language) = Language::of_path(&walked_path) else {
                 continue;
             };
             match visited.visit(root.key(entry.path())) {
@@ -158,7 +159,7 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (Exit, String)> {
                 }
             }
             sources.push(Source {
-                path: shown_path(entry.path()),
+                path: shown_path(&walked_path),
                 language,
             });
             assert!(
@@ -191,7 +192,7 @@ fn resolve_roots(paths: &[String]) -> Result<Vec<Root>, (Exit, String)> {
             }
         };
         if metadata.is_file() {
-            if Language::of_path(Path::new(path)).is_none() {
+            if Language::of_path(path).is_none() {
                 return Err((Exit::Refused, file_message::unsupported(path)));
             }
         }
@@ -231,12 +232,12 @@ fn walker(path: &str) -> ignore::Walk {
         .build()
 }
 
-fn shown_path(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    match text.strip_prefix(WORKING_DIRECTORY_PREFIX) {
-        Some(rest) => rest.to_owned(),
-        None => text.into_owned(),
-    }
+fn shown_path(walked_path: &str) -> String {
+    let shown = match walked_path.strip_prefix(WORKING_DIRECTORY_PREFIX) {
+        Some(rest) => rest,
+        None => walked_path,
+    };
+    shown.to_owned()
 }
 
 fn open_source(path: &str) -> io::Result<Opened> {
@@ -628,7 +629,7 @@ fn load_place(path: &str) -> Result<Placed, (Exit, String)> {
     };
     let metadata = fs::metadata(path).map_err(|error| failed(&error))?;
     let language = if metadata.is_file() {
-        Language::of_path(Path::new(path))
+        Language::of_path(path)
     } else {
         None
     };

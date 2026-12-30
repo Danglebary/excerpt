@@ -1,4 +1,9 @@
-use std::ops::ControlFlow;
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec;
+use alloc::vec::Vec;
+use core::ops::ControlFlow;
 
 use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::cli::{Place, UsageFault};

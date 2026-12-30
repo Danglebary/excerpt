@@ -1,3 +1,6 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use super::super::{is_line_number_program, is_option, prints_line_ranges};
 use super::plain::{Expansion, PlainCommand};
 

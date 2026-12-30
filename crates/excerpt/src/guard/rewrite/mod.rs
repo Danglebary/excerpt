@@ -1,7 +1,10 @@
 mod plain;
 mod preservation;
 
-use std::path::Path;
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use tree_sitter::Node;
 
@@ -137,7 +140,7 @@ fn outline_for_cat(arguments: &[&str]) -> Option<String> {
 
 fn is_code_path(word: &str) -> bool {
     let is_bare = !is_option(word) && !word.starts_with('=');
-    is_bare && Language::of_path(Path::new(word)).is_some()
+    is_bare && Language::of_path(word).is_some()
 }
 
 fn sed_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
