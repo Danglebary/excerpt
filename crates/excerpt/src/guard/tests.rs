@@ -358,6 +358,105 @@ mod given_text_that_only_mentions_a_reader {
     }
 }
 
+mod given_a_heredoc_whose_opening_line_goes_on {
+    use super::*;
+
+    #[test]
+    fn when_only_its_text_names_a_source_file_then_it_is_allowed() {
+        assert_allowed(&[
+            "splice <<'EOF' && ls | rg b | tail -5; ls\n=== a.rs\nEOF",
+            "splice <<'EOF' && ls | rg b | tail -5 & wait\n=== a.rs\nEOF",
+            "splice <<'EOF' && ls | rg b | cat; ls\n=== a.rs\nEOF",
+            "splice <<'EOF' || ls | rg b | tail -5; echo $?\n=== a.rs\nEOF",
+            "splice <<'EOF' && ls 2>&1 | rg b | tail -5; ls | rg c | head -5; ls\n=== a.rs\nEOF",
+        ]);
+    }
+
+    #[test]
+    fn when_a_reader_ends_the_opening_line_then_the_text_below_is_none_of_its_words() {
+        assert_allowed(&[
+            "splice <<'EOF' && ls | rg b | tail -5; ls | head -5\n=== a.rs\nEOF",
+            "splice <<'EOF' && ls | rg b | tail -5; ls; ls | rg c | cat\n=== a.rs\nEOF",
+        ]);
+    }
+
+    #[test]
+    fn when_its_text_spells_a_read_then_the_text_is_no_command() {
+        assert_allowed(&[
+            "cat > notes.md <<'EOF' && ls | rg b | wc; ls\ncat a.rs\nEOF",
+            "git commit --file - <<'EOF' && ls | rg b | tail -5\nsed -n 1,5p a.rs\nEOF",
+        ]);
+    }
+
+    #[test]
+    fn when_a_command_after_a_separator_names_a_source_file_then_it_is_denied() {
+        assert_rows(&[
+            (
+                "splice <<'EOF' && ls | rg b | tail -5; head -8 a.rs\n=== b.rs\nEOF",
+                denied(Reader::Head, "a.rs"),
+            ),
+            (
+                "splice <<'EOF' && ls | rg b | wc; cat a.rs\n=== b.rs\nEOF",
+                denied(Reader::Cat, "a.rs"),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_a_reader_s_words_go_on_past_an_escaped_line_break_then_it_is_denied() {
+        assert_rows(&[(
+            "splice <<'EOF' && ls | rg b | tail -5; ls | head -5 \\\n  a.rs\n=== b.rs\nEOF",
+            denied(Reader::Head, "a.rs"),
+        )]);
+    }
+
+    #[test]
+    fn when_the_command_after_a_reader_reads_a_source_file_by_a_redirect_then_it_is_allowed() {
+        assert_allowed(&["splice <<'EOF' && ls | rg b | tail -5; wc -l < a.rs\nx\nEOF"]);
+    }
+
+    #[test]
+    fn when_a_reader_names_a_source_file_ahead_of_a_separator_then_it_is_denied() {
+        assert_rows(&[
+            (
+                "splice <<'EOF' && ls | rg b | tail -5 a.rs; ls\n=== b.rs\nEOF",
+                denied(Reader::Tail, "a.rs"),
+            ),
+            (
+                "splice <<'EOF' && ls | rg b | cat a.rs & wait\n=== b.rs\nEOF",
+                denied(Reader::Cat, "a.rs"),
+            ),
+        ]);
+    }
+}
+
+mod given_a_line_after_a_pipeline {
+    use super::*;
+
+    #[test]
+    fn when_it_reads_no_source_file_by_line_then_the_reader_above_it_is_allowed() {
+        assert_allowed(&[
+            "ls | tr a b | head -30\nexcerpt outline a.rs 2>&1 | wc",
+            "ls | tr a b | tail -30\nrg foo a.rs 2>/dev/null",
+            "ls | tr a b | cat\nls\nrustfmt a.rs 2>&1",
+        ]);
+    }
+
+    #[test]
+    fn when_it_reads_a_source_file_then_it_is_denied_as_its_own_reader() {
+        assert_rows(&[
+            (
+                "ls | tr a b | head -30\ncat a.rs 2>/dev/null",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "ls | tr a b | rg c\nsed -n 1,5p a.rs 2>&1 | wc",
+                denied(Reader::SedRange, "a.rs"),
+            ),
+        ]);
+    }
+}
+
 mod given_other_programs {
     use super::*;
 
@@ -741,6 +840,19 @@ mod given_a_command_line {
                 ],
             ),
         ]);
+    }
+
+    #[test]
+    fn when_split_after_a_heredoc_and_a_pipeline_a_separator_ends_then_no_word_past_it_is_an_argument()
+     {
+        for separator in [";", " &"] {
+            let command = format!("cat <<'EOF' && rg a | rg b | head -5{separator} ls\nx y\nEOF");
+            let commands = simple_commands(&command);
+            let last = commands
+                .last()
+                .map(|last| (last.program.as_str(), &last.arguments));
+            assert_eq!(last, Some(("head", &owned(&[Some("-5")]))), "{command}");
+        }
     }
 
     #[test]
