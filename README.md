@@ -114,10 +114,10 @@ The second hook runs `excerpt brief` as each subagent starts. It adds the `outli
 | --- | --- |
 | 0 | printed; for a range, also where no item holds its lines |
 | 1 | refused: no item answers, several do, one is too long to print, no item holds the line, no line uses the name or none past the --after line, the walk does not reach the --after file, or a named file is in a language excerpt does not read |
-| 2 | the arguments are malformed |
 | 3 | reading a path failed; what was printed may be incomplete |
+| 64 | the arguments are malformed |
 
-`excerpt guard` speaks Claude Code's hook codes instead: 0 lets the command run, as written or as the JSON on stdout rewrites it, 2 blocks it, and 1 reports a hook input it cannot read without blocking the command. `excerpt brief` exits 0 once its JSON is printed.
+`excerpt guard` speaks Claude Code's hook codes for the call it reads: 0 lets the command run, as written or as the JSON on stdout rewrites it, 2 blocks it, and 1 reports a hook input it cannot read without blocking the command. No other ending exits 2, because Claude Code reads that code from a hook as an order to block the call. `excerpt brief` exits 0 once its JSON is printed.
 
 ## Development
 

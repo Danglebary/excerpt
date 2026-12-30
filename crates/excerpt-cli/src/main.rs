@@ -7,7 +7,6 @@ use std::process::ExitCode;
 
 use excerpt::brief;
 use excerpt::cli::{self, Command, Place, RangePlace};
-use excerpt::exit_code;
 use excerpt::guard::{
     self, BashCall, Denial, HOOK_INPUT_BYTES_MAX, HookInput, ReadCall, ReadScreen, RewrittenCall,
     Verdict,
@@ -17,14 +16,20 @@ use excerpt::language::Language;
 use excerpt::parallel::{self, ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use excerpt::query::{self, Answer};
 use excerpt::report::{
-    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, RangeView, Refusal, Resumed,
-    SideBySide, UsesEnd, UsesPage, UsesRequest,
+    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, RangeView, Resumed, SideBySide,
+    UsesEnd, UsesPage, UsesRequest,
 };
 use excerpt::select::{
     self, AtLine, AtRange, Disposition, FileAnswers, Found, LineQuery, Match, RangeQuery, Selection,
 };
 use excerpt::uses::{self, FileUses, Search};
 use excerpt::visited::{Root, Visit, Visited};
+
+use crate::exit::Exit;
+use crate::refusal::Refusal;
+
+mod exit;
+mod refusal;
 
 /// The largest file read; a larger one is named as skipped.
 const FILE_BYTES_MAX: u64 = 2_097_152;
@@ -42,11 +47,11 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let code = match cli::parse_arguments(&arguments) {
-        Ok(Command::Help) => emit(report::HELP, "", exit_code::SUCCESS),
+    let exit = match cli::parse_arguments(&arguments) {
+        Ok(Command::Help) => emit(report::HELP, "", Exit::Done),
         Ok(Command::Version) => {
             let version = format!("excerpt {}\n", env!("CARGO_PKG_VERSION"));
-            emit(&version, "", exit_code::SUCCESS)
+            emit(&version, "", Exit::Done)
         }
         Ok(Command::Outline { paths }) => run_outline(&paths),
         Ok(Command::Show { name, all, paths }) => run_show(&name, all, &paths),
@@ -59,9 +64,9 @@ fn main() -> ExitCode {
         }),
         Ok(Command::Guard) => run_guard(),
         Ok(Command::Brief) => run_brief(),
-        Err(fault) => emit("", &report::usage_fault(&fault), exit_code::USAGE),
+        Err(fault) => emit("", &report::usage_fault(&fault), Exit::Usage),
     };
-    ExitCode::from(code)
+    ExitCode::from(exit)
 }
 
 /// A source file to read: the path it is shown by, and its language.
@@ -105,7 +110,7 @@ struct Collected {
     failures: String,
 }
 
-fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
+fn collect_sources(paths: &[String]) -> Result<Collected, (Exit, String)> {
     let roots = resolve_roots(paths)?;
     assert_eq!(roots.len(), paths.len(), "every path has its root");
     let mut sources = Vec::new();
@@ -121,7 +126,7 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
                     failures: &failures,
                     reason: &reason,
                 };
-                return Err(report::refusal_ending(&refusal));
+                return Err(refusal::ending(&refusal));
             }
             let entry = match walked {
                 Ok(entry) => entry,
@@ -146,7 +151,7 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
                         failures: &failures,
                         reason: &reason,
                     };
-                    return Err(report::refusal_ending(&refusal));
+                    return Err(refusal::ending(&refusal));
                 }
             }
             sources.push(Source {
@@ -165,35 +170,29 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (u8, String)> {
             failures: &failures,
             reason: &reason,
         };
-        return Err(report::refusal_ending(&refusal));
+        return Err(refusal::ending(&refusal));
     }
     Ok(Collected { sources, failures })
 }
 
-fn resolve_roots(paths: &[String]) -> Result<Vec<Root>, (u8, String)> {
+fn resolve_roots(paths: &[String]) -> Result<Vec<Root>, (Exit, String)> {
     let mut roots = Vec::new();
     for path in paths {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(error) => {
-                return Err((
-                    exit_code::IO,
-                    report::read_failure(path, &error.to_string()),
-                ));
+                return Err((Exit::Fault, report::read_failure(path, &error.to_string())));
             }
         };
         if metadata.is_file() {
             if Language::of_path(Path::new(path)).is_none() {
-                return Err((exit_code::REFUSED, report::unsupported(path)));
+                return Err((Exit::Refused, report::unsupported(path)));
             }
         }
         let canonical = match fs::canonicalize(path) {
             Ok(canonical) => canonical,
             Err(error) => {
-                return Err((
-                    exit_code::IO,
-                    report::read_failure(path, &error.to_string()),
-                ));
+                return Err((Exit::Fault, report::read_failure(path, &error.to_string())));
             }
         };
         roots.push(Root {
@@ -271,36 +270,36 @@ fn read_bounded(source: impl Read, bytes_max: u64) -> io::Result<Bounded> {
     Ok(Bounded::Bytes(buffer))
 }
 
-fn run_guard() -> u8 {
+fn run_guard() -> Exit {
     let input = match read_bounded(io::stdin().lock(), HOOK_INPUT_BYTES_MAX) {
         Ok(Bounded::Bytes(input)) => input,
         Ok(Bounded::Longer) => {
             let message = report::hook_input_unreadable("it is longer than excerpt guard reads");
-            return emit("", &message, exit_code::HOOK_ERROR);
+            return emit("", &message, Exit::HookError);
         }
         Err(error) => {
             let message = report::hook_input_unreadable(&error.to_string());
-            return emit("", &message, exit_code::HOOK_ERROR);
+            return emit("", &message, Exit::HookError);
         }
     };
     match guard::hook_input(&input) {
         Ok(HookInput::Bash(call)) => run_bash_guard(&call),
         Ok(HookInput::Monitor(command)) => match guard::refusal(&command) {
             Some(denial) => block(&denial),
-            None => exit_code::SUCCESS,
+            None => Exit::Done,
         },
         Ok(HookInput::Read(call)) => match judge_read(&call) {
             Verdict::Deny(denial) => block(&denial),
-            Verdict::Allow | Verdict::Rewrite(_) => exit_code::SUCCESS,
+            Verdict::Allow | Verdict::Rewrite(_) => Exit::Done,
         },
-        Ok(HookInput::OtherTool) => exit_code::SUCCESS,
-        Err(fault) => emit("", &report::hook_input_fault(&fault), exit_code::HOOK_ERROR),
+        Ok(HookInput::OtherTool) => Exit::Done,
+        Err(fault) => emit("", &report::hook_input_fault(&fault), Exit::HookError),
     }
 }
 
-fn run_bash_guard(call: &BashCall) -> u8 {
+fn run_bash_guard(call: &BashCall) -> Exit {
     match guard::verdict(&call.command) {
-        Verdict::Allow => exit_code::SUCCESS,
+        Verdict::Allow => Exit::Done,
         Verdict::Rewrite(rewrite) => {
             let context = report::guard_rewrite(&rewrite);
             let output = guard::hook_output(&RewrittenCall {
@@ -308,23 +307,23 @@ fn run_bash_guard(call: &BashCall) -> u8 {
                 rewrite: &rewrite,
                 context: &context,
             });
-            emit(&output, "", exit_code::SUCCESS)
+            emit(&output, "", Exit::Done)
         }
         Verdict::Deny(denial) => block(&denial),
     }
 }
 
-fn block(denial: &Denial) -> u8 {
-    emit("", &report::guard_denial(denial), exit_code::HOOK_BLOCK)
+fn block(denial: &Denial) -> Exit {
+    emit("", &report::guard_denial(denial), Exit::HookBlock)
 }
 
 /// The Claude Code `SubagentStart` hook: prints the context every subagent starts with.
 /// The hook's input on stdin is left unread, since the context is the same for every
 /// subagent.
-fn run_brief() -> u8 {
+fn run_brief() -> Exit {
     let context = report::subagent_brief();
     let output = brief::hook_output(&context);
-    emit(&output, "", exit_code::SUCCESS)
+    emit(&output, "", Exit::Done)
 }
 
 /// Judges a Read call, counting its file's lines where the count decides it. A file that
@@ -424,10 +423,10 @@ fn available_threads() -> NonZeroUsize {
     }
 }
 
-fn run_outline(paths: &[String]) -> u8 {
+fn run_outline(paths: &[String]) -> Exit {
     let collected = match collect_sources(paths) {
         Ok(collected) => collected,
-        Err((code, message)) => return emit("", &message, code),
+        Err((exit, message)) => return emit("", &message, exit),
     };
     let mut failures = collected.failures;
     let mut listing = Listing::new(OUTLINE_ITEMS_MAX);
@@ -459,12 +458,12 @@ fn run_outline(paths: &[String]) -> u8 {
         unreachable!("no more sources are taken than were collected");
     };
     let text = listing.text(left_out);
-    let code = if failures.is_empty() {
-        exit_code::SUCCESS
+    let exit = if failures.is_empty() {
+        Exit::Done
     } else {
-        exit_code::IO
+        Exit::Fault
     };
-    emit(&text, &failures, code)
+    emit(&text, &failures, exit)
 }
 
 /// A file of `bytes` the read bound kept closed.
@@ -503,14 +502,14 @@ struct Gathered {
     failed: bool,
 }
 
-fn run_show(name: &str, all: bool, paths: &[String]) -> u8 {
+fn run_show(name: &str, all: bool, paths: &[String]) -> Exit {
     let query = match query::parse(name) {
         Ok(query) => query,
-        Err(fault) => return emit("", &report::query_fault(&fault), exit_code::USAGE),
+        Err(fault) => return emit("", &report::query_fault(&fault), Exit::Usage),
     };
     let collected = match collect_sources(paths) {
         Ok(collected) => collected,
-        Err((code, message)) => return emit("", &message, code),
+        Err((exit, message)) => return emit("", &message, exit),
     };
     let gathered = gather(collected, |source, text| {
         let answer = query.answer_in(source.language, &text);
@@ -520,14 +519,14 @@ fn run_show(name: &str, all: bool, paths: &[String]) -> u8 {
     let (printed, refusal) = render_selection(name, paths, &gathered.loaded, selection);
     let mut notes = gathered.notes;
     notes.push_str(&refusal);
-    let code = if gathered.failed {
-        exit_code::IO
+    let exit = if gathered.failed {
+        Exit::Fault
     } else if refusal.is_empty() {
-        exit_code::SUCCESS
+        Exit::Done
     } else {
-        exit_code::REFUSED
+        Exit::Refused
     };
-    emit(&printed, &notes, code)
+    emit(&printed, &notes, exit)
 }
 
 struct UsesCall<'call> {
@@ -536,15 +535,15 @@ struct UsesCall<'call> {
     paths: &'call [String],
 }
 
-fn run_uses(call: &UsesCall<'_>) -> u8 {
+fn run_uses(call: &UsesCall<'_>) -> Exit {
     let UsesCall { name, after, paths } = *call;
     let parsed = match uses::parse(name) {
         Ok(parsed) => parsed,
-        Err(fault) => return emit("", &report::query_fault(&fault), exit_code::USAGE),
+        Err(fault) => return emit("", &report::query_fault(&fault), Exit::Usage),
     };
     let collected = match collect_sources(paths) {
         Ok(collected) => collected,
-        Err((code, message)) => return emit("", &message, code),
+        Err((exit, message)) => return emit("", &message, exit),
     };
     let walked = match report::resumed(&collected.sources, after, |source| &source.path) {
         Resumed::From(walked) => walked,
@@ -554,8 +553,8 @@ fn run_uses(call: &UsesCall<'_>) -> u8 {
                 failures: &collected.failures,
                 reason: &reason,
             };
-            let (code, message) = report::refusal_ending(&refusal);
-            return emit("", &message, code);
+            let (exit, message) = refusal::ending(&refusal);
+            return emit("", &message, exit);
         }
     };
     let shape = NameShape::of(&parsed);
@@ -592,15 +591,15 @@ fn run_uses(call: &UsesCall<'_>) -> u8 {
             ControlFlow::Continue(())
         }
     });
-    let (printed, found_code) = match page.finish() {
-        UsesEnd::Printed(text) => (text, exit_code::SUCCESS),
+    let (printed, found_exit) = match page.finish() {
+        UsesEnd::Printed(text) => (text, Exit::Done),
         UsesEnd::NoUse(refusal) => {
             notes.push_str(&refusal);
-            (String::new(), exit_code::REFUSED)
+            (String::new(), Exit::Refused)
         }
     };
-    let code = if failed { exit_code::IO } else { found_code };
-    emit(&printed, &notes, code)
+    let exit = if failed { Exit::Fault } else { found_exit };
+    emit(&printed, &notes, exit)
 }
 
 enum Placed {
@@ -608,10 +607,10 @@ enum Placed {
     Skipped(String),
 }
 
-fn load_place(path: &str) -> Result<Placed, (u8, String)> {
+fn load_place(path: &str) -> Result<Placed, (Exit, String)> {
     let failed = |error: &io::Error| {
         let message = report::read_failure(path, &error.to_string());
-        (exit_code::IO, message)
+        (Exit::Fault, message)
     };
     let metadata = fs::metadata(path).map_err(|error| failed(&error))?;
     let language = if metadata.is_file() {
@@ -620,7 +619,7 @@ fn load_place(path: &str) -> Result<Placed, (u8, String)> {
         None
     };
     let Some(language) = language else {
-        return Err((exit_code::REFUSED, report::not_a_source_file(path)));
+        return Err((Exit::Refused, report::not_a_source_file(path)));
     };
     let source = Source {
         path: path.to_owned(),
@@ -640,11 +639,11 @@ fn load_place(path: &str) -> Result<Placed, (u8, String)> {
     }
 }
 
-fn run_show_range(place: &RangePlace) -> u8 {
+fn run_show_range(place: &RangePlace) -> Exit {
     let loaded = match load_place(&place.path) {
         Ok(Placed::Loaded(loaded)) => loaded,
-        Ok(Placed::Skipped(note)) => return emit(&note, "", exit_code::SUCCESS),
-        Err((code, message)) => return emit("", &message, code),
+        Ok(Placed::Skipped(note)) => return emit(&note, "", Exit::Done),
+        Err((exit, message)) => return emit("", &message, exit),
     };
     let items = &loaded.outline.items;
     let query = RangeQuery {
@@ -662,22 +661,22 @@ fn run_show_range(place: &RangePlace) -> u8 {
             reached: &reached,
         }),
     };
-    emit(&printed, "", exit_code::SUCCESS)
+    emit(&printed, "", Exit::Done)
 }
 
-fn run_show_place(place: &Place) -> u8 {
+fn run_show_place(place: &Place) -> Exit {
     let loaded = match load_place(&place.path) {
         Ok(Placed::Loaded(loaded)) => loaded,
-        Ok(Placed::Skipped(note)) => return emit("", &note, exit_code::REFUSED),
-        Err((code, message)) => return emit("", &message, code),
+        Ok(Placed::Skipped(note)) => return emit("", &note, Exit::Refused),
+        Err((exit, message)) => return emit("", &message, exit),
     };
     let (printed, refusal) = render_place(place, &loaded);
-    let code = if refusal.is_empty() {
-        exit_code::SUCCESS
+    let exit = if refusal.is_empty() {
+        Exit::Done
     } else {
-        exit_code::REFUSED
+        Exit::Refused
     };
-    emit(&printed, &refusal, code)
+    emit(&printed, &refusal, exit)
 }
 
 fn render_place(place: &Place, loaded: &Loaded) -> (String, String) {
@@ -849,23 +848,21 @@ fn resolve(loaded: &[Loaded], found: Match) -> (&Loaded, &item::Item) {
     (file, item)
 }
 
-/// Writes the output and the messages and returns `code`, or the IO code when either
-/// cannot be written for any reason but a reader that stopped reading.
-fn emit(output: &str, messages: &str, code: u8) -> u8 {
-    let mut code = code;
+fn emit(output: &str, messages: &str, intended: Exit) -> Exit {
+    let mut exit = intended;
     if !output.is_empty() {
         let written = io::stdout().lock().write_all(output.as_bytes());
         if failed_for_a_reader(written) {
-            code = exit_code::IO;
+            exit = Exit::Fault;
         }
     }
     if !messages.is_empty() {
         let written = io::stderr().lock().write_all(messages.as_bytes());
         if failed_for_a_reader(written) {
-            code = exit_code::IO;
+            exit = Exit::Fault;
         }
     }
-    code
+    exit
 }
 
 /// Whether a write failed while its reader was still reading; a closed pipe means the

@@ -317,13 +317,15 @@ mod given_no_store {
 mod given_the_command_line {
     use super::*;
 
+    const EXIT_USAGE: i32 = 64;
+
     #[test]
-    fn when_the_arguments_are_malformed_then_it_exits_2_pointing_at_the_help() {
+    fn when_the_arguments_are_malformed_then_it_exits_64_pointing_at_the_help() {
         let scratch = Scratch::new();
 
         let (code, stdout, stderr) = run(&scratch, &["refusals"]);
 
-        assert_eq!(code, 2);
+        assert_eq!(code, EXIT_USAGE);
         assert_eq!(stdout, "");
         assert!(
             stderr.ends_with("Run `excerpt-measure --help` for the grammar.\n"),

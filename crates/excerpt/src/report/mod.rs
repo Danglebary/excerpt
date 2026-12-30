@@ -2,7 +2,6 @@ use std::ops::ControlFlow;
 
 use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::cli::{Place, UsageFault};
-use crate::exit_code;
 use crate::guard::{Denial, HookInputFault, Reader, Rewrite, SUBAGENT_READ_LINES_MAX, shell_word};
 use crate::item::{Item, Lines, Outline};
 use crate::language::{EXTENSIONS, Language};
@@ -88,15 +87,16 @@ Reads .rs, .ts, .mts, .cts, and .tsx. A directory is walked as git sees it: igno
 and hidden files are skipped, and a file two paths share is read once.
 
 Exit status:
-  0  printed; for a range, also where no item holds its lines
-  1  refused: no item answers, several do, one is too long to print, no item holds the
-     line, no line uses the name or none past the --after line, the walk does not reach
-     the --after file, or a named file is in a language excerpt does not read
-  2  the arguments are malformed
-  3  reading a path failed; what was printed may be incomplete
-guard speaks Claude Code's hook codes instead: 0 lets the command run, as it stands or
-as the JSON it prints rewrites it, 2 blocks it, and 1 reports a hook input it cannot
-read without blocking the command. brief exits 0 once its JSON is printed.
+  0   printed; for a range, also where no item holds its lines
+  1   refused: no item answers, several do, one is too long to print, no item holds the
+      line, no line uses the name or none past the --after line, the walk does not reach
+      the --after file, or a named file is in a language excerpt does not read
+  3   reading a path failed; what was printed may be incomplete
+  64  the arguments are malformed
+guard speaks Claude Code's hook codes for the call it reads: 0 lets the command run, as
+it stands or as the JSON it prints rewrites it, 2 blocks it, and 1 reports a hook input
+it cannot read without blocking the command. No other ending exits 2. brief exits 0 once
+its JSON is printed.
 ";
 
 /// One item's line in an outline or a refusal: `src/plan.rs:104-180 fn plan`.
@@ -912,28 +912,6 @@ pub fn too_many_files(files_max: usize) -> String {
 #[must_use]
 pub fn read_failure(path: &str, error: &str) -> String {
     format!("excerpt: could not read {path}: {error}\n")
-}
-
-pub struct Refusal<'text> {
-    pub failures: &'text str,
-    pub reason: &'text str,
-}
-
-/// # Panics
-///
-/// When the reason is empty, or the reason or the failures do not end their last line.
-#[must_use]
-pub fn refusal_ending(refusal: &Refusal<'_>) -> (u8, String) {
-    let Refusal { failures, reason } = *refusal;
-    assert!(!reason.is_empty(), "a refusal states its reason");
-    assert!(reason.ends_with('\n'), "a refusal's reason ends its line");
-    if failures.is_empty() {
-        (exit_code::REFUSED, reason.to_owned())
-    } else {
-        assert!(failures.ends_with('\n'), "every read failure ends its line");
-        let message = format!("{failures}{reason}");
-        (exit_code::IO, message)
-    }
 }
 
 /// The note `show` prints for a file it skipped, which may have held a match.

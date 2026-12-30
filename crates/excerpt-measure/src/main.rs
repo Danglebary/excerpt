@@ -18,9 +18,9 @@ use excerpt_measure::tally::{Tally, search_facts_of};
 use excerpt_measure::window::Window;
 use jiff::Timestamp;
 
-const SUCCESS: u8 = 0;
-const FAILED: u8 = 1;
-const USAGE: u8 = 2;
+use crate::exit::Exit;
+
+mod exit;
 
 /// A measure's counts, and what it passed over reaching them.
 struct Measured {
@@ -42,27 +42,27 @@ struct ReadOptions {
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let code = match cli::parse_arguments(&arguments) {
-        Ok(Command::Help) => emit(report::HELP, "", SUCCESS),
+    let exit = match cli::parse_arguments(&arguments) {
+        Ok(Command::Help) => emit(report::HELP, "", Exit::Done),
         Ok(Command::Measure(request)) => run(&request),
-        Err(fault) => emit("", &report::usage_fault(&fault), USAGE),
+        Err(fault) => emit("", &report::usage_fault(&fault), Exit::Usage),
     };
-    ExitCode::from(code)
+    ExitCode::from(exit)
 }
 
 /// Measures the store beneath the home folder and prints the tables, or why it could not.
-fn run(request: &Request) -> u8 {
+fn run(request: &Request) -> Exit {
     let Some(home) = std::env::var_os("HOME") else {
-        return emit("", &report::no_home(), FAILED);
+        return emit("", &report::no_home(), Exit::Failed);
     };
     let projects = store::projects_folder(Path::new(&home));
     match measure(&projects, request) {
         Ok(measured) => {
             let tables = measured.tally.tables();
             let notes = report::passed_over(&measured.passed_over);
-            emit(&tables, &notes, SUCCESS)
+            emit(&tables, &notes, Exit::Done)
         }
-        Err(message) => emit("", &message, FAILED),
+        Err(message) => emit("", &message, Exit::Failed),
     }
 }
 
@@ -175,23 +175,21 @@ fn written_since(found: &Found, window: Window) -> bool {
     }
 }
 
-/// Writes the output and the messages and returns `code`, or the failure code when either
-/// cannot be written for any reason but a reader that stopped reading.
-fn emit(output: &str, messages: &str, code: u8) -> u8 {
-    let mut code = code;
+fn emit(output: &str, messages: &str, intended: Exit) -> Exit {
+    let mut exit = intended;
     if !output.is_empty() {
         let written = io::stdout().lock().write_all(output.as_bytes());
         if failed_for_a_reader(written) {
-            code = FAILED;
+            exit = Exit::Failed;
         }
     }
     if !messages.is_empty() {
         let written = io::stderr().lock().write_all(messages.as_bytes());
         if failed_for_a_reader(written) {
-            code = FAILED;
+            exit = Exit::Failed;
         }
     }
-    code
+    exit
 }
 
 /// Whether a write failed while its reader was still reading; a closed pipe means the

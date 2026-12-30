@@ -116,7 +116,7 @@ A refusal exits 1, prints nothing on stdout, and says on stderr what to do next:
 - **No item holds the line.** The line is an import or another line outside every item; outline the file, or read the line with the Read tool's offset and limit.
 - **No line uses the name.** It counts the text matches it found in comments and strings; check the name's spelling, or search for the text with `rg`.
 
-A path that does not exist exits 3, and arguments it cannot parse exit 2, a `uses` name led by a kind included.
+A path that does not exist exits 3, and arguments it cannot parse exit 64, a `uses` name led by a kind included.
 
 ## Editing what you read
 

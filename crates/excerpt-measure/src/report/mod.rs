@@ -44,7 +44,7 @@ Measures:
                   agent's next model call.
 
 Exit codes: 0 printed, 1 the store could not be read or a bound was reached,
-2 the arguments are malformed.
+64 the arguments are malformed.
 ";
 
 /// What a measure passed over while reading the store, each counted where it was met.

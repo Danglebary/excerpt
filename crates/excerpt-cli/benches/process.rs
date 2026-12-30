@@ -4,9 +4,10 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::Duration;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use excerpt::exit_code;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_excerpt");
+const EXIT_DONE: u8 = 0;
+const EXIT_REFUSED: u8 = 1;
 const SCRATCH_DIRECTORY: &str = env!("CARGO_TARGET_TMPDIR");
 /// Files in the generated tree, and the items each holds.
 const FILE_COUNT: usize = 200;
@@ -28,37 +29,37 @@ const CALLS: [Call; 7] = [
     Call {
         name: "version",
         arguments: &["--version"],
-        exit_code: exit_code::SUCCESS,
+        exit_code: EXIT_DONE,
         last_line: None,
     },
     Call {
         name: "outline-tree",
         arguments: &["outline", "tree"],
-        exit_code: exit_code::SUCCESS,
+        exit_code: EXIT_DONE,
         last_line: None,
     },
     Call {
         name: "show-one-file",
         arguments: &["show", "Module7::item_3", "tree"],
-        exit_code: exit_code::SUCCESS,
+        exit_code: EXIT_DONE,
         last_line: None,
     },
     Call {
         name: "show-every-file",
         arguments: &["show", "--all", "item_3", "tree"],
-        exit_code: exit_code::REFUSED,
+        exit_code: EXIT_REFUSED,
         last_line: None,
     },
     Call {
         name: "uses-none-in-every-file",
         arguments: &["uses", "item_3", "tree"],
-        exit_code: exit_code::REFUSED,
+        exit_code: EXIT_REFUSED,
         last_line: None,
     },
     Call {
         name: "uses-first-page",
         arguments: &["uses", "value", "tree"],
-        exit_code: exit_code::SUCCESS,
+        exit_code: EXIT_DONE,
         last_line: Some(
             "more uses stand; the next page is: excerpt uses value tree --after tree/module_1.rs:150",
         ),
@@ -66,7 +67,7 @@ const CALLS: [Call; 7] = [
     Call {
         name: "uses-one-file",
         arguments: &["uses", "Module7", "tree"],
-        exit_code: exit_code::SUCCESS,
+        exit_code: EXIT_DONE,
         last_line: None,
     },
 ];

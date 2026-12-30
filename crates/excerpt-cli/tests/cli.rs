@@ -156,6 +156,8 @@ pub fn apply(plan: &Plan) {}
 const FILE_BYTES_MAX: usize = 2_097_152;
 const FILES_MAX: usize = 20_000;
 
+const EXIT_USAGE: i32 = 64;
+
 mod given_outline {
     use super::*;
 
@@ -857,13 +859,39 @@ mod given_the_command_line {
     use super::*;
 
     #[test]
-    fn when_the_arguments_are_malformed_then_it_exits_2_pointing_at_the_help() {
+    fn when_the_arguments_are_malformed_then_it_exits_64_pointing_at_the_help() {
         let scratch = Scratch::new();
 
         let (code, _, stderr) = run(&scratch, &["find", "plan"]);
 
-        assert_eq!(code, 2);
+        assert_eq!(code, EXIT_USAGE);
         assert!(stderr.contains("`find` is not a command"), "{stderr}");
+    }
+
+    #[test]
+    fn when_a_command_is_handed_an_unknown_argument_then_it_exits_64_naming_it() {
+        let scratch = Scratch::new();
+
+        for command in ["outline", "guard"] {
+            let (code, stdout, stderr) = run(&scratch, &[command, "--unknown"]);
+
+            assert_eq!(code, EXIT_USAGE, "{command}");
+            assert_eq!(stdout, "", "{command}");
+            assert!(stderr.contains("`--unknown`"), "{command}: {stderr}");
+        }
+    }
+
+    #[test]
+    fn when_a_name_is_malformed_then_it_exits_64_naming_it() {
+        let scratch = Scratch::new();
+
+        for command in ["show", "uses"] {
+            let (code, stdout, stderr) = run(&scratch, &[command, "Plan::"]);
+
+            assert_eq!(code, EXIT_USAGE, "{command}");
+            assert_eq!(stdout, "", "{command}");
+            assert!(stderr.contains("`Plan::`"), "{command}: {stderr}");
+        }
     }
 
     #[test]
