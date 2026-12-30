@@ -444,6 +444,14 @@ mod given_a_heredoc_whose_opening_line_goes_on {
                 "cat > c.md <<E\"O\"F && ls | rg b | wc; ls\ncat b.rs\nEOF\ncat a.rs",
                 denied(Reader::Cat, "a.rs"),
             ),
+            (
+                "splice <<'EOF' && git commit -m \"$(cat <<'EOF'\ncat c.rs\nEOF\n)\"\n=== b.rs\nEOF\nsed -n 1,5p a.rs",
+                denied(Reader::SedRange, "a.rs"),
+            ),
+            (
+                "git commit -m \"$(cat <<'EOF'\nmsg\nEOF)\" && cat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
         ]);
     }
 
