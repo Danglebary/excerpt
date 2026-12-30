@@ -32,10 +32,6 @@ const WORKING_DIRECTORY_PREFIX: &str = "./";
 /// What every refusal the hook writes opens with, ahead of the read it blocked.
 pub const GUARD_DENIAL_OPENING: &str = "excerpt guard: blocked ";
 const REWRITE_COUNT_CHARACTERS_MAX: usize = 32;
-/// The most characters of a hook's `additionalContext` Claude Code adds as written.
-///
-/// A longer one is saved to a file, and the agent sees its path and a preview.
-/// <https://code.claude.com/docs/en/hooks> — checked 2026-12-30
 pub const ADDITIONAL_CONTEXT_CHARACTERS_MAX: usize = 10_000;
 
 /// One item's line in an outline or a refusal: `src/plan.rs:104-180 fn plan`.
