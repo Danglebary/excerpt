@@ -65,12 +65,13 @@ Exit status:
   1   refused: no item answers, several do, one is too long to print, no item holds the
       line, no line uses the name or none past the --after line, the walk does not reach
       the --after file, or a named file is in a language excerpt does not read
-  3   reading a path failed; what was printed may be incomplete
+  2   `excerpt guard` blocks the call
+  3   reading a path failed, so what was printed may be incomplete, or the answer could
+      not be printed
   64  the arguments are malformed
-guard speaks Claude Code's hook codes for the call it reads: 0 lets the command run, as
-it stands or as the JSON it prints rewrites it, 2 blocks it, and 1 reports a hook input
-it cannot read without blocking the command. No other ending exits 2. brief exits 0 once
-its JSON is printed.
+guard exits 0 when it lets the call run, as it stands or as the JSON it prints rewrites
+it, and 1 when it cannot read the hook's input, after which Claude Code runs the call as
+it stands. brief exits 0 once its JSON is printed.
 ";
 
 #[derive(Debug, PartialEq, Eq)]

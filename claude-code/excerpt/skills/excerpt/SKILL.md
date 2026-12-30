@@ -108,7 +108,7 @@ Lead with the kind (`fn`, `struct`, `impl`, `class`, `method`, …) to pick one 
 
 ## When it refuses
 
-A refusal exits 1, prints nothing on stdout, and says on stderr what to do next:
+A refusal exits 1 and says on stderr what to do next:
 
 - **Several items answer.** It lists each with its file, lines, and kind. Qualify the name (`Cursor::new` rather than `new`) or lead with its kind, or pass `--all` to print every match, up to 20.
 - **No item answers.** Outline the path to see what is there; the name is matched exactly, segment by segment.

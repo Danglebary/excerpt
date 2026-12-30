@@ -11,3 +11,7 @@ pub mod report;
 pub mod select;
 pub mod show;
 pub mod uses;
+
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct Readme;

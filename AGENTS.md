@@ -1,41 +1,77 @@
 # excerpt
 
-A static Rust binary that prints a source file's outline, one of its items whole by name or by line, the items holding a range of lines, or the lines that use a name beneath the items holding them, and a Claude Code plugin (a skill and two hooks) that routes agents to it. `README.md` says what it is for; `excerpt --help` is the grammar: the usage clap writes from `crates/excerpt-cli/src/cli/mod.rs`, then the text in `crates/excerpt-cli/src/grammar/mod.rs`.
-
-This file states only what is specific to this repository.
+`README.md` says what the tool does and how to install it, and `excerpt --help` prints the grammar of its commands. This file states only what is specific to this repository.
 
 ## Running things
 
-`just check` is the gate and must stay green: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` under the lint table in `Cargo.toml`, `cargo test`, `claude plugin validate --strict` over the marketplace and the plugin, and a build and run of the package that Nix installs. The Rust recipes run inside the flake's shell, entering `nix develop` themselves unless `TOOL_SHELL` names this tool; the validator runs the `claude` on `PATH`. `just run <arguments>` runs the binary from the tree, and `just measure <measure> --since <instant>` runs `excerpt-measure`, the figures about the guard measured from this machine's Claude Code transcripts, its grammar under `--help`. The gate runs over the workspace, all three crates. The gate compiles for the host's target alone, so code under `cfg(target_env = "musl")`, where the binary takes mimalloc as its allocator, is linted and tested only by CI's `musl` job.
+`just check` is the gate and must stay green, and CI runs the same recipe. It takes `claude` from the `PATH` and everything else from the flake, whose shell a recipe enters by itself where it needs it. `just format` writes the format that the gate checks, and `just run <arguments>` runs the program from the tree. Nix reads only files that git tracks, so `git add` a new file before running the gate. The package that Nix installs is built from the files `flake.nix` lists, `Cargo.toml`, `Cargo.lock`, and `crates`, so a file the build reads from anywhere else joins that list.
 
-`just bench` runs the criterion benchmarks in each crate's `benches/`, which stand outside the gate because wall-clock timings vary between runs; `cargo clippy --all-targets` compiles them, so the gate still holds them to the lint table. Each case checks the outcome it declares before it is timed. `crates/excerpt/benches/outline.rs` times parsing in process and counts throughput in lines, so linear work holds its lines per second as a file grows; `crates/excerpt-cli/benches/process.rs` spawns the built binary against a generated tree, so its timings include starting the process and walking the directory. To compare a change, record `just bench -- --save-baseline before` on the parent commit and run `just bench -- --baseline before` on the change.
+The gate compiles for the host's target alone. Code under `cfg(target_env = "musl")`, where the program takes mimalloc as its allocator, is linted and tested only by the `musl` job in CI. The grammars are C, so every build needs a C compiler, which the flake carries.
 
-`just profile <bench> <filter>` records the cases the filter matches under samply, built with the `profiling` profile so frames carry names, and `just profile-view <bench>` opens the recording in the browser. Both enter the flake's `profile` shell, the only one that holds samply. On Linux samply needs `kernel.perf_event_paranoid` at 1 or lower, and on a host of many CPUs `kernel.perf_event_mlock_kb` at 1028 or more.
+To try the plugin with a program from the tree, run `cargo build` in the flake's shell, then `PATH="$PWD/target/debug:$PATH" claude --plugin-dir claude-code/excerpt`.
 
-`excerpt-measure` reads transcripts through `claude-code-transcript`, a git dependency pinned to a release tag of github.com/Danglebary/claude-code-transcript. Moving the pin changes the tag in the root `Cargo.toml` and the `outputHashes` entry in `flake.nix`, which the first package build after the move fails on, printing the hash to set. The flake's shell has cargo fetch git dependencies through `git`, so a machine whose git configuration rewrites GitHub's https URLs to ssh fetches with its own credentials.
+`just bench` runs the benchmarks in `crates/excerpt/benches/` and `crates/excerpt-cli/benches/`. They stand outside the gate because timings vary between runs, though the gate still lints them. Each case checks the outcome it declares before it is timed. `outline.rs` times parsing in process and counts throughput in lines, so linear work holds its lines per second as a file grows. `process.rs` starts the built program against a generated tree, so its timings include starting the process and walking the directory. To compare a change, record `just bench -- --save-baseline before` on the parent commit and run `just bench -- --baseline before` on the change.
 
-The toolchain is pinned once, in `rust-toolchain.toml`, which the flake reads, and rustup in the CI jobs that build for musl. The grammars are C that cargo compiles through the `cc` crate, so a build needs a C compiler; the flake's shell and its package build carry one, and so do CI's runners.
+`just profile <bench> <filter>` records the cases the filter matches under samply, and `just profile-view <bench>` opens the recording in the browser. Both enter the flake's `profile` shell, the only one that holds samply. On Linux samply needs `kernel.perf_event_paranoid` at 1 or lower, and on a machine with many CPUs `kernel.perf_event_mlock_kb` at 1028 or more.
 
-## Shape
+`just measure <measure> --since <instant>` counts what the guard did in this machine's Claude Code transcripts, and `just measure --help` lists the measures. It reads them through `claude-code-transcript`, a git dependency pinned to a release tag. Moving the pin changes the tag in the root `Cargo.toml` and the hash under `outputHashes` in `flake.nix`. The first package build after the move fails and prints the hash to set.
 
-`crates/excerpt/src/lib.rs` is the functional core and does no IO, since the compiler gives its own code no standard library: the languages and their extensions (`language`), parsing a file's text into its items, keeping the syntax tree they came from (`item`, with one classifier per language beside it), the name a reader asks for and which items answer it (`query`), what `show` prints of the matches or of a range of lines (`select`), that choice as the text to print and the refusal (`show`), the lines that use a name, each classed against the kept tree and placed beneath its innermost item (`uses`, with one classifier per language beside it), the hook's verdict on a Bash command, with the command that runs in place of one it would block (`guard`, its replacements in `guard::rewrite`, given only to a command `guard::rewrite::plain` accepts whole and whose steps from the first read on `guard::rewrite::preservation` finds leave files as they were), what a word such as `PATH:LINE` means (`place`), and every message but those about the arguments, about what a walk or a read of files found, and about a hook's input (`report`), the briefing each subagent starts with included. `crates/excerpt-cli/src/main.rs` is the shell: it walks the paths, reads the files and the hook's input under a size bound, and prints what the library rendered. Beside it, `cli` reads the arguments through clap and hands back a command or a text to print, never letting clap end the process, since its exit code for a mistake is the one that blocks a call; `grammar` holds the text below clap's usage in the help and words a mistake about a place, `visited` keeps the canonical paths a walk has visited, so a file two path arguments share is read once, `parallel` spreads work over threads in order, `file_message` words what a walk or a read of files found, `hook` reads what Claude Code sends a hook and writes what it reads back, with the contract in the `AGENTS.md` beside it, `exit` names every way a run ends and is the only place that knows the exit codes, of which 2 belongs to the guard's block alone, and `refusal` picks the ending of a call refused after its walk started. A new decision goes in the library with a unit test, except the choice of an ending, which is the program's; `main.rs` holds wiring, which `crates/excerpt-cli/tests/cli.rs` covers against real files.
+## The layers
 
-The workspace's third crate, `crates/excerpt-measure`, follows the same split. Its library does no IO: a fold of one transcript's lines into the calls a measure counts (`facts`), rg's and grep's flags, read from a search's words (`search_arguments`), what a Bash command searches for, with which program (rg, grep, or `excerpt uses`), and where (`search`), the words of an `excerpt uses` call, read as the program's grammar reads them (`uses_arguments`), the measures (`refusals`, `subagent_reads`, `replay`, and `searches`, which counts searches by program), the measure a request names (`tally`), the argument grammar (`cli`), and every message (`report`). Every verdict it counts comes from excerpt's library at the tree's commit, so a figure and the guard it measures are one commit. Its `main.rs` walks the store beneath `HOME`, which `crates/excerpt-measure/tests/cli.rs` covers against a fixture store. A release builds and ships the binary's crate alone.
+Each layer knows only the one below it. A new decision goes into the library, with a test.
 
-An item's lines run from the first comment or attribute directly above it, with no blank line between, to its last line; a comment trailing code on its own first line and a `//!` module doc belong to no item. Every word of an item's qualified name is text of its file, which is what lets `show` skip parsing a file that lacks a word of the name; a classifier that names an item with text the file does not hold breaks that screen, and the screen's soundness rows in `crates/excerpt/src/query/tests.rs` are where such a classifier must add a row.
+| Layer | Where | What it does | What it may not do |
+| --- | --- | --- | --- |
+| Plugin | `claude-code/excerpt/` | Brings the program to the agent: a skill that says when to use it, and hooks that run it. | Repeat a decision the library makes. |
+| Program | `crates/excerpt-cli/` | Reads the arguments, walks directories, reads files and a hook's input under size bounds, prints what the library worded, and exits. | Decide what an item or a use is, what to print of the matches, or which call is blocked. |
+| Library | `crates/excerpt/` | Finds items and uses in a file's text, reads names and places such as `PATH:LINE`, chooses and words what is printed, and judges a call. It takes values and returns values. | Read a file, print, or look at the environment, which the compiler refuses. Pick an exit code. |
 
-The lint table denies `unwrap`, `expect`, `panic!`, indexing, slicing, string slicing, `as` casts, and unchecked arithmetic. A programmer error crashes through `assert!` or `unreachable!` with a message; arithmetic goes through `checked_*` with a `let ... else { unreachable!(..) }`, and slicing through `.get(..)`.
+The library's `report` words every message except those about the arguments, about files found or not read, and about a hook's input. The program words these, in `grammar`, `file_message`, and `hook`. How the guard judges a command and what it replaces stands in `crates/excerpt/src/guard/AGENTS.md`.
+
+`crates/excerpt-measure/`, the program behind `just measure`, is neither released nor installed. It is split the same way, though only habit keeps its library from files. Its verdicts come from excerpt's library in the same tree, so a figure and the guard it measures are one commit. It can't use the program's grammar, so its `uses_arguments` reads the words of a recorded `excerpt uses` call by the same rules, and a change to those arguments is made in both.
+
+### Items and names
+
+An item's lines run from the first comment or attribute directly above it, with no blank line between, to its last line. A comment trailing code on its own first line and a `//!` module doc belong to no item.
+
+Every word of an item's qualified name is text of its file, which lets `show` skip parsing a file that lacks a word of the name. Code that names an item with text the file does not hold breaks this, so a new way of naming items adds a row to the cases in `crates/excerpt/src/query/tests.rs`.
+
+### Ending a run
+
+Every way a run ends stands in the program's `Exit` with its code. clap never ends the process, because its own code for a mistake is 2.
+
+### Crashing on a mistake of our own
+
+The lints deny `unwrap`, `expect`, `panic!`, indexing, slicing, `as` casts, and unchecked arithmetic. A programmer error crashes through `assert!` or `unreachable!` with a message, arithmetic goes through `checked_*` with a `let ... else { unreachable!(..) }`, and slicing through `.get(..)`.
+
+## Talking to Claude Code
+
+What each hook reads, answers, and does when it fails stands in `crates/excerpt-cli/src/hook/AGENTS.md`, with the documentation it rests on.
+
+- Exit code 2 means only that `excerpt guard` blocks the call, because Claude Code reads that code from a hook as an order to block. Wrong arguments exit with 64, so a block always comes from a program that meant it.
+- The program goes on accepting `excerpt guard` and `excerpt brief`, and what the plugin of the previous release sends them. The two don't arrive on a machine together, and an open session keeps its old plugin.
 
 ## Tests
 
-A test is a function named `when_<operation>_then_<result>` in a module named `given_<input>`. Each case asserts on a returned value, a refusal's reason, or what the binary printed; the `report` tests read messages because a message is what that module produces. The `item` tests state a whole outline per case, one row per item, so an item found or lost by mistake fails the case.
+A test is a function named `when_<operation>_then_<result>` in a module named `given_<input>`. It asserts on a returned value, a refusal's reason, or what the program printed. The tests of `report` read messages, because a message is what that module produces. The tests of `item` state a whole outline per case, so an item found or lost by mistake fails the case.
 
-`crates/excerpt-cli/src/cli/tests/documents.rs` parses every `excerpt` command the help, the skill, the README, the subagents' briefing, and the guard's refusals show, names included, so none can drift from the grammar. `crates/excerpt-cli/tests/documents.rs` holds the README's exit table equal to the help's, and `crates/excerpt-cli/tests/plugin.rs` holds the plugin manifest's version equal to the crate's.
+Each module's own tests stand beside it in a `tests.rs`. The rest:
 
-The hook's verdict was checked against every Bash command in this machine's Claude Code transcripts; when `guard` changes, rerun that check rather than trusting the unit rows alone: feed each command through `excerpt guard` as hook JSON and read what it blocks and what it rewrites. `just measure replay --since <instant>` counts both over the calls since that instant.
+- `crates/excerpt-cli/tests/cli.rs` runs the built program over real files, and `crates/excerpt-measure/tests/cli.rs` runs the measures over a made-up set of transcripts.
+- `crates/excerpt-cli/src/tests.rs` checks that an answer that can't be written is never lost in silence.
+- `crates/excerpt-cli/tests/plugin.rs` holds the plugin's version and description to the workspace and runs each hook, which has to end within its `timeout`.
+- `crates/excerpt-cli/tests/documents.rs` holds the README's exit table equal to the help's, and what the README says of a few commands to the guard's verdicts.
+- `crates/excerpt-cli/src/cli/tests/documents.rs` parses every `excerpt` command that opens a line in a code block of the README or the skill, and every one the help, the subagents' briefing, and the guard's refusals show.
+- The Rust in `README.md` runs as a test of the library, so a block there that is not Rust names its language.
 
-The README's measured problem comes from this machine's Claude Code transcripts: every Bash call joined to its result, counting `sed -n A,Bp` range reads, `grep -n` calls followed directly by a `sed -n` call, and range reads of a file read within the three calls before. Redo the count when the README's numbers are touched, and rerun it after the plugin has been in use to see whether those numbers fell.
+No test holds the rest of what those documents say, so read them again when what they describe changes.
+
+The guard's verdict was checked against every Bash command in this machine's Claude Code transcripts. When `guard` changes, rerun that check rather than trusting the unit tests alone: feed each command through `excerpt guard` as hook JSON and read what it blocks and what it rewrites. `just measure replay --since <instant>` counts both over the calls since that instant.
+
+The README's measured problem comes from the same transcripts: every Bash call joined to its result, counting `sed -n A,Bp` range reads, `grep -n` calls followed directly by a `sed -n` call, and range reads of a file read within the three calls before. Redo the count when the README's numbers are touched.
 
 ## Releases
 
-Raise `version` under `[workspace.package]` in `Cargo.toml` and in `claude-code/excerpt/.claude-plugin/plugin.json` together and merge to `main`. Once every check passes on `main`, `.github/workflows/ci.yml` publishes a release when the version has none yet, and builds nothing otherwise. Archives are named by target alone, which `install.sh` depends on.
+Raise the version in the root `Cargo.toml` and in `claude-code/excerpt/.claude-plugin/plugin.json` together, and run `just run --version` so that `Cargo.lock` follows. Merging a raised version to `main` releases it, so merge one only once the user has said so.
+
+A release waits for the checks and the `musl` job, then carries a ready-built program for each of the two Linux processors. The archives are named by target alone, which `install.sh` depends on.

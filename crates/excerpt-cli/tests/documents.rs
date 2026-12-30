@@ -141,7 +141,7 @@ mod given_the_readme_s_exit_table {
     #[test]
     fn when_read_then_each_code_means_what_the_help_says() {
         let help = help_meanings();
-        assert_eq!(help.len(), 4);
+        assert_eq!(help.len(), 5);
         assert_eq!(readme_meanings(), help);
     }
 }
