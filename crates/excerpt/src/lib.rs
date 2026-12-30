@@ -9,4 +9,5 @@ pub mod place;
 pub mod query;
 pub mod report;
 pub mod select;
+pub mod show;
 pub mod uses;

@@ -12,12 +12,11 @@ use excerpt::language::Language;
 use excerpt::place::{Place, RangePlace};
 use excerpt::query::{self, Answer};
 use excerpt::report::{
-    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, RangeView, Resumed, SideBySide, Skip,
-    UsesEnd, UsesPage, UsesRequest,
+    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, Resumed, Skip, UsesEnd, UsesPage,
+    UsesRequest,
 };
-use excerpt::select::{
-    self, AtLine, AtRange, Disposition, FileAnswers, Found, LineQuery, Match, RangeQuery, Selection,
-};
+use excerpt::select::{FileAnswers, Found};
+use excerpt::show::{self, LoadedFile, NameSearch, Shown};
 use excerpt::uses::{self, FileUses, Search};
 
 use crate::cli::Command;
@@ -491,14 +490,6 @@ const fn too_large(bytes: u64) -> Skip {
     }
 }
 
-/// A file `show` found a match in, kept with its text so the match can be printed.
-struct Loaded {
-    path: String,
-    language: Language,
-    outline: Outline,
-    text: String,
-}
-
 /// One file's answer to the name `show` asks for, keeping the text only where items answer,
 /// since those are printed from it.
 enum Kept {
@@ -513,7 +504,7 @@ enum Kept {
 /// What `show` found across the files it read, in walk order: the files holding the
 /// answering items it kept, the matches, and the notes on files skipped or failed.
 struct Gathered {
-    loaded: Vec<Loaded>,
+    loaded: Vec<LoadedFile>,
     found: Found,
     notes: String,
     failed: bool,
@@ -532,16 +523,25 @@ fn run_show(name: &str, all: bool, paths: &[String]) -> Exit {
         let answer = query.answer_in(source.language, &text);
         kept(answer, text)
     });
-    let selection = select::select(gathered.found, all);
-    let (printed, refusal) = render_selection(name, paths, &gathered.loaded, selection);
+    let Shown { printed, refusal } = show::by_name(NameSearch {
+        name,
+        all,
+        paths,
+        files: &gathered.loaded,
+        found: gathered.found,
+    });
     let mut notes = gathered.notes;
-    notes.push_str(&refusal);
+    let shown_exit = match refusal {
+        Some(refusal) => {
+            notes.push_str(&refusal);
+            Exit::Refused
+        }
+        None => Exit::Done,
+    };
     let exit = if gathered.failed {
         Exit::Fault
-    } else if refusal.is_empty() {
-        Exit::Done
     } else {
-        Exit::Refused
+        shown_exit
     };
     emit(&printed, &notes, exit)
 }
@@ -623,7 +623,7 @@ fn run_uses(call: &UsesCall<'_>) -> Exit {
 }
 
 enum Placed {
-    Loaded(Loaded),
+    Loaded(LoadedFile),
     Skipped(String),
 }
 
@@ -645,11 +645,14 @@ fn load_place(path: &str) -> Result<Placed, (Exit, String)> {
         path: path.to_owned(),
         language,
     };
-    let load = |source: &Source, text: String| Loaded {
-        path: source.path.clone(),
-        language: source.language,
-        outline: item::outline(source.language, &text),
-        text,
+    let load = |source: &Source, text: String| {
+        let outline = item::outline(source.language, &text);
+        LoadedFile {
+            path: source.path.clone(),
+            language: source.language,
+            items: outline.items,
+            text,
+        }
     };
     match use_source(&source, &load) {
         Sourced::Used(loaded) => Ok(Placed::Loaded(loaded)),
@@ -668,22 +671,7 @@ fn run_show_range(place: &RangePlace) -> Exit {
         Ok(Placed::Skipped(note)) => return emit(&note, "", Exit::Done),
         Err((exit, message)) => return emit("", &message, exit),
     };
-    let items = &loaded.outline.items;
-    let query = RangeQuery {
-        items,
-        text: &loaded.text,
-        range: place.range,
-    };
-    let printed = match select::at_range(&query) {
-        AtRange::PastEnd { line_count } => report::range_past_end(&place.path, line_count),
-        AtRange::Reached(reached) => report::range_text(&RangeView {
-            path: &loaded.path,
-            language: loaded.language,
-            items,
-            text: &loaded.text,
-            reached: &reached,
-        }),
-    };
+    let printed = show::by_range(place, &loaded);
     emit(&printed, "", Exit::Done)
 }
 
@@ -693,53 +681,10 @@ fn run_show_place(place: &Place) -> Exit {
         Ok(Placed::Skipped(note)) => return emit("", &note, Exit::Refused),
         Err((exit, message)) => return emit("", &message, exit),
     };
-    let (printed, refusal) = render_place(place, &loaded);
-    let exit = if refusal.is_empty() {
-        Exit::Done
-    } else {
-        Exit::Refused
-    };
-    emit(&printed, &refusal, exit)
-}
-
-fn render_place(place: &Place, loaded: &Loaded) -> (String, String) {
-    let items = &loaded.outline.items;
-    let query = LineQuery {
-        items,
-        text: &loaded.text,
-        line: place.line,
-    };
-    match select::at_line(&query) {
-        AtLine::PastEnd { line_count } => (String::new(), report::past_end(place, line_count)),
-        AtLine::Printable(index) => {
-            let Some(item) = items.get(index) else {
-                unreachable!("the innermost item is one of its file's outline");
-            };
-            let text = report::item_text(&loaded.path, loaded.language, item, &loaded.text);
-            (text, String::new())
-        }
-        AtLine::TooLong(index) => (String::new(), too_long(loaded, index)),
-        AtLine::Unheld => (String::new(), report::unheld(place)),
-        AtLine::SideBySide {
-            items: side_by_side,
-            count,
-        } => {
-            let headers: Vec<String> = side_by_side
-                .iter()
-                .map(|index| {
-                    let Some(item) = items.get(*index) else {
-                        unreachable!("an item side by side is one of its file's outline");
-                    };
-                    report::header(&loaded.path, loaded.language, item)
-                })
-                .collect();
-            let refusal = SideBySide {
-                place,
-                headers: &headers,
-                count,
-            };
-            (String::new(), report::side_by_side(&refusal))
-        }
+    let Shown { printed, refusal } = show::by_line(place, &loaded);
+    match refusal {
+        Some(refusal) => emit(&printed, &refusal, Exit::Refused),
+        None => emit(&printed, "", Exit::Done),
     }
 }
 
@@ -780,10 +725,10 @@ fn gather(
                     items: &items,
                 };
                 if gathered.found.add(&answers) {
-                    gathered.loaded.push(Loaded {
+                    gathered.loaded.push(LoadedFile {
                         path: source.path.clone(),
                         language: source.language,
-                        outline,
+                        items: outline.items,
                         text,
                     });
                 }
@@ -806,69 +751,6 @@ fn gather(
         ControlFlow::Continue(())
     });
     gathered
-}
-
-fn render_selection(
-    name: &str,
-    paths: &[String],
-    loaded: &[Loaded],
-    selection: Selection,
-) -> (String, String) {
-    match selection {
-        Selection::Print(chosen) => {
-            let mut printed = Vec::new();
-            let mut refusal = String::new();
-            for disposition in chosen {
-                match disposition {
-                    Disposition::Printable(matched) => {
-                        let (file, item) = resolve(loaded, matched);
-                        let text = report::item_text(&file.path, file.language, item, &file.text);
-                        printed.push(text);
-                    }
-                    Disposition::TooLong(matched) => {
-                        let (file, _) = resolve(loaded, matched);
-                        let message = too_long(file, matched.item);
-                        refusal.push_str(&message);
-                    }
-                }
-            }
-            (printed.join("\n"), refusal)
-        }
-        Selection::Missing => (String::new(), report::missing(name, paths)),
-        Selection::Several { matches, count } => {
-            let headers: Vec<String> = matches
-                .into_iter()
-                .map(|matched| {
-                    let (file, item) = resolve(loaded, matched);
-                    report::header(&file.path, file.language, item)
-                })
-                .collect();
-            (String::new(), report::several(name, &headers, count))
-        }
-        Selection::TooMany(count) => (String::new(), report::too_many(name, count)),
-    }
-}
-
-fn too_long(file: &Loaded, index: usize) -> String {
-    let Some(item) = file.outline.items.get(index) else {
-        unreachable!("a match names an item of its file's outline");
-    };
-    let members: Vec<String> = item::members(&file.outline.items, index)
-        .iter()
-        .map(|member| report::header(&file.path, file.language, member))
-        .collect();
-    let header = report::header(&file.path, file.language, item);
-    report::too_long(&header, item.lines().count(), &members)
-}
-
-fn resolve(loaded: &[Loaded], found: Match) -> (&Loaded, &item::Item) {
-    let Some(file) = loaded.get(found.file) else {
-        unreachable!("a match names a loaded file");
-    };
-    let Some(item) = file.outline.items.get(found.item) else {
-        unreachable!("a match names an item of its file's outline");
-    };
-    (file, item)
 }
 
 fn emit(output: &str, messages: &str, intended: Exit) -> Exit {
