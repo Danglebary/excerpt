@@ -10,6 +10,9 @@ use tree_sitter::{Node, Parser, Tree, TreeCursor};
 
 use crate::language::Language;
 
+use heredoc::HeredocTexts;
+
+mod heredoc;
 mod rewrite;
 
 pub use rewrite::{Replacement, Rewrite};
@@ -104,7 +107,6 @@ const STANDARD_INPUT: &str = "0";
 const NULL_DEVICE: &str = "/dev/null";
 const MISREAD_SEPARATORS: [&str; 2] = [";", "&"];
 const ESCAPED_LINE_BREAK: &str = "\\\n";
-const HEREDOC_OPERATOR: &str = "<<";
 
 /// How much of its file a Read takes, from the call's input: lines where it names an
 /// `offset` or a `limit`, and the whole file where it names neither. A null `offset` or
@@ -126,11 +128,7 @@ pub fn read_span(tool_input: &serde_json::Value) -> ReadSpan {
 #[must_use]
 pub fn verdict(command: &str) -> Verdict {
     let tree = parse(command);
-    let node_count = tree.root_node().descendant_count();
-    let document = Document {
-        text: command,
-        node_count,
-    };
+    let document = Document::of(command, &tree);
     let BlockedReads { first, reads } = blocked_reads(&document, &tree);
     let Some(denial) = first else {
         return Verdict::Allow;
@@ -152,11 +150,7 @@ pub fn verdict(command: &str) -> Verdict {
 #[must_use]
 pub fn refusal(command: &str) -> Option<Denial> {
     let tree = parse(command);
-    let node_count = tree.root_node().descendant_count();
-    let document = Document {
-        text: command,
-        node_count,
-    };
+    let document = Document::of(command, &tree);
     blocked_reads(&document, &tree).first
 }
 
@@ -194,11 +188,7 @@ fn blocked_reads<'tree>(document: &Document<'_>, tree: &'tree Tree) -> BlockedRe
 #[must_use]
 pub fn simple_commands(command: &str) -> Vec<SimpleCommand> {
     let tree = parse(command);
-    let node_count = tree.root_node().descendant_count();
-    let document = Document {
-        text: command,
-        node_count,
-    };
+    let document = Document::of(command, &tree);
     let mut found = Vec::new();
     let walked = for_each_command(&tree, |node| {
         if let Some(simple) = simple_command(node, &document) {
@@ -211,7 +201,7 @@ pub fn simple_commands(command: &str) -> Vec<SimpleCommand> {
         ControlFlow::Break(never) => match never {},
     }
     assert!(
-        found.len() <= node_count,
+        found.len() <= document.node_count,
         "each simple command is a node of the tree"
     );
     found
@@ -326,6 +316,19 @@ struct FileRedirect<'n, 't> {
 struct Document<'t> {
     text: &'t str,
     node_count: usize,
+    heredoc_texts: HeredocTexts,
+}
+
+impl<'t> Document<'t> {
+    fn of(text: &'t str, tree: &Tree) -> Self {
+        let node_count = tree.root_node().descendant_count();
+        assert!(node_count > 0, "a tree holds at least its root");
+        Self {
+            text,
+            node_count,
+            heredoc_texts: HeredocTexts::of(tree, text),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -366,7 +369,7 @@ fn judge(document: &Document<'_>, command: Node<'_>) -> Option<Denial> {
     if sends_output_to_file(document, command) {
         return None;
     }
-    let commands = commands_in(command, source);
+    let commands = commands_in(command, document);
     let (own, taken_in) = commands.split_first()?;
     let inputs = inputs(command, source);
     judge_words(own, &inputs).or_else(|| taken_in.iter().find_map(|words| judge_words(words, &[])))
@@ -395,14 +398,14 @@ fn judge_words(words: &[Word<'_>], inputs: &[Word<'_>]) -> Option<Denial> {
 
 fn simple_command(command: Node<'_>, document: &Document<'_>) -> Option<SimpleCommand> {
     assert_eq!(command.kind(), "command", "only a simple command is split");
-    let commands = commands_in(command, document.text);
+    let commands = commands_in(command, document);
     let words = commands.first()?;
     let (program, arguments) = program(words)?;
     assert!(
         arguments.len() < words.len(),
         "the program's own word stands before its arguments"
     );
-    let descriptor = written_descriptor(command, document.text).filter(|descriptor| {
+    let descriptor = written_descriptor(command, document).filter(|descriptor| {
         arguments
             .last()
             .is_some_and(|last| last.text.len() == descriptor.text.len())
@@ -430,10 +433,11 @@ fn simple_command(command: Node<'_>, document: &Document<'_>) -> Option<SimpleCo
 
 fn written_descriptor<'n, 't>(
     command: Node<'n>,
-    source: &'t str,
+    document: &Document<'t>,
 ) -> Option<WrittenDescriptor<'n, 't>> {
     assert_eq!(command.kind(), "command", "only a simple command is read");
-    let words = word_nodes(command, source).into_iter().next()?;
+    let source = document.text;
+    let words = word_nodes(command, document).into_iter().next()?;
     let (_, arguments) = words.split_first()?;
     let argument = *arguments.last()?;
     let text = node_text(argument, source);
@@ -683,8 +687,9 @@ fn input_of_redirect(source: &str, redirect: Redirect<'_, '_>) -> Option<Standar
     input
 }
 
-fn commands_in<'t>(command: Node<'_>, source: &'t str) -> Vec<Vec<Word<'t>>> {
-    let commands = word_nodes(command, source);
+fn commands_in<'t>(command: Node<'_>, document: &Document<'t>) -> Vec<Vec<Word<'t>>> {
+    let source = document.text;
+    let commands = word_nodes(command, document);
     commands.iter().map(|nodes| words(nodes, source)).collect()
 }
 
@@ -693,71 +698,89 @@ fn words<'t>(nodes: &[Node<'_>], source: &'t str) -> Vec<Word<'t>> {
     words.map(|touching| Word::of(touching, source)).collect()
 }
 
-fn word_nodes<'n>(command: Node<'n>, source: &str) -> Vec<Vec<Node<'n>>> {
+fn word_nodes<'n>(command: Node<'n>, document: &Document<'_>) -> Vec<Vec<Node<'n>>> {
     assert_eq!(command.kind(), "command", "only a simple command is read");
     let Some(name) = command.child_by_field_name("name") else {
         return Vec::new();
     };
-    let mut commands = vec![vec![name]];
-    let mut end = name.end_byte();
+    if is_heredoc_text(command, document) {
+        return Vec::new();
+    }
+    let mut commands = Vec::new();
+    let mut words = Vec::new();
+    let mut end = name.start_byte();
+    for part in parts(command, name) {
+        let start = part.node.start_byte();
+        let text = document.heredoc_texts.at(start);
+        if text.is_some_and(|text| text.starts_after(command.start_byte())) {
+            continue;
+        }
+        let Some(gap) = document.text.get(end..start) else {
+            unreachable!("nodes of a parsed string start and end on whole characters of it");
+        };
+        let is_separator = is_misread_separator(part.node);
+        if is_separator || holds_line_break(gap) {
+            commands.push(words);
+            words = Vec::new();
+        }
+        if part.is_word && !is_separator {
+            words.push(part.node);
+        }
+        end = part.node.end_byte();
+    }
+    commands.push(words);
+    commands
+}
+
+fn is_heredoc_text(command: Node<'_>, document: &Document<'_>) -> bool {
+    let text = document.heredoc_texts.at(command.start_byte());
+    text.is_some_and(|text| !text.runs(command, document.node_count))
+}
+
+struct Part<'n> {
+    node: Node<'n>,
+    is_word: bool,
+}
+
+fn parts<'n>(command: Node<'n>, name: Node<'n>) -> Vec<Part<'n>> {
+    assert!(
+        name.parent() == Some(command),
+        "the name is the command's own"
+    );
+    let mut found = Vec::new();
     let mut cursor = command.walk();
     let mut is_inside = cursor.goto_first_child();
     for _ in 0..command.child_count() {
         assert!(is_inside, "the walk visits each child of the command once");
         let child = cursor.node();
-        if child.start_byte() >= end {
-            match boundary(child, end, source) {
-                Boundary::Word => {}
-                Boundary::Command => commands.push(Vec::new()),
-                Boundary::HeredocText => break,
+        if child.start_byte() >= name.start_byte() {
+            let is_word = matches!(cursor.field_name(), Some("name" | "argument"));
+            for node in split_at_separators(child) {
+                found.push(Part { node, is_word });
             }
-            if cursor.field_name() == Some("argument") {
-                let Some(words) = commands.last_mut() else {
-                    unreachable!("the command the node is named for comes first");
-                };
-                words.push(child);
-            }
-            end = child.end_byte();
         }
         is_inside = cursor.goto_next_sibling();
     }
-    commands
+    assert!(!is_inside, "the walk ends past the command's last child");
+    found
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Boundary {
-    Word,
-    Command,
-    HeredocText,
-}
-
-fn boundary(child: Node<'_>, end: usize, source: &str) -> Boundary {
-    let is_separator = is_misread_separator(child);
-    let until = if is_separator {
-        child.end_byte()
+fn split_at_separators(word: Node<'_>) -> Vec<Node<'_>> {
+    let spelled = if word.kind() == "command_name" {
+        word.named_child(0).unwrap_or(word)
     } else {
-        child.start_byte()
+        word
     };
-    let Some(gap) = source.get(end..until) else {
-        unreachable!("nodes of a parsed string start and end on whole characters of it");
-    };
-    if holds_line_break(gap) {
-        if opens_heredoc(source, end) {
-            Boundary::HeredocText
-        } else {
-            Boundary::Command
-        }
-    } else if is_separator {
-        Boundary::Command
-    } else {
-        Boundary::Word
+    if spelled.kind() != "concatenation" {
+        return vec![word];
     }
-}
-
-fn opens_heredoc(source: &str, end: usize) -> bool {
-    source
-        .find(HEREDOC_OPERATOR)
-        .is_some_and(|start| start < end)
+    let mut cursor = spelled.walk();
+    let parts: Vec<Node<'_>> = spelled.children(&mut cursor).collect();
+    if parts.iter().any(|part| is_misread_separator(*part)) {
+        parts
+    } else {
+        vec![word]
+    }
 }
 
 fn holds_line_break(gap: &str) -> bool {

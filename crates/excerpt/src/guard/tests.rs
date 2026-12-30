@@ -377,6 +377,7 @@ mod given_a_heredoc_whose_opening_line_goes_on {
         assert_allowed(&[
             "splice <<'EOF' && ls | rg b | tail -5; ls | head -5\n=== a.rs\nEOF",
             "splice <<'EOF' && ls | rg b | tail -5; ls; ls | rg c | cat\n=== a.rs\nEOF",
+            "splice <<'A' && splice <<'B' && ls 2>&1 | rg b | head -5; ls\n=== a.rs\nA\n=== b.rs\nB",
         ]);
     }
 
@@ -385,6 +386,62 @@ mod given_a_heredoc_whose_opening_line_goes_on {
         assert_allowed(&[
             "cat > notes.md <<'EOF' && ls | rg b | wc; ls\ncat a.rs\nEOF",
             "git commit --file - <<'EOF' && ls | rg b | tail -5\nsed -n 1,5p a.rs\nEOF",
+            "cat > notes.md <<'EOF'; ls | rg b | wc\ncat a.rs\nEOF",
+            "cat > notes.md <<'EOF'; ls | rg b | wc\n$(cat a.rs)\nEOF",
+            "cat > notes.md <<-'EOF' && ls | rg b | wc; ls\n\tcat a.rs\n\tEOF",
+        ]);
+    }
+
+    #[test]
+    fn when_its_text_runs_a_read_then_it_is_denied() {
+        assert_rows(&[(
+            "cat > notes.md <<EOF && ls | rg b | wc; ls\n$(cat a.rs)\nEOF",
+            denied(Reader::Cat, "a.rs"),
+        )]);
+    }
+
+    #[test]
+    fn when_a_read_follows_its_text_then_it_is_denied() {
+        assert_rows(&[
+            (
+                "splice <<'EOF' && ls | rg b | tail -5; ls\n=== b.rs\nEOF\ncat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "splice <<'EOF' && ls | rg b | tail -5; ls\n EOF\n\tEOF\ncat b.rs\nEOF\ncat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "cat > c.md <<-'EOF' && ls | rg b | wc; ls\n\tcat b.rs\n\tEOF\ncat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "cat > c.md <<'A' && cat > d.md <<'B' && ls | rg b | wc; ls\nB\nA\ncat b.rs\nB\ncat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "cat > c.md <<'A'; ls | rg b | wc\ncat <<'B'\ncat b.rs\nB\nA\ncat a.rs",
+                denied(Reader::Cat, "a.rs"),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn when_no_blank_follows_a_separator_then_the_words_past_it_are_a_command_of_their_own() {
+        assert_allowed(&[
+            "splice <<'EOF' && ls | rg b | tail -5;git add a.rs\n=== b.rs\nEOF",
+            "splice <<'EOF' && ls | rg b | tail -5&wc -l a.rs\n=== b.rs\nEOF",
+            "splice <<'EOF' && ls | rg b | cat;wc -l a.rs\n=== b.rs\nEOF",
+        ]);
+        assert_rows(&[
+            (
+                "splice <<'EOF' && ls | rg b | rg y;cat a.rs\n=== b.rs\nEOF",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "splice <<'EOF' && ls | rg b | tail -5 a.rs;ls\n=== b.rs\nEOF",
+                denied(Reader::Tail, "a.rs"),
+            ),
         ]);
     }
 
@@ -451,6 +508,18 @@ mod given_a_line_after_a_pipeline {
             ),
             (
                 "ls | tr a b | rg c\nsed -n 1,5p a.rs 2>&1 | wc",
+                denied(Reader::SedRange, "a.rs"),
+            ),
+            (
+                "rg x <<< y\nls | tr a b | head -30\ncat a.rs 2>/dev/null",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "rg \"<<\" notes.md\nls | tr a b | head -30\ncat a.rs 2>/dev/null",
+                denied(Reader::Cat, "a.rs"),
+            ),
+            (
+                "cat > notes.md <<'EOF'\nx\nEOF\nls | rg x | tail -5\nsed -n 1,20p a.rs 2>/dev/null",
                 denied(Reader::SedRange, "a.rs"),
             ),
         ]);
