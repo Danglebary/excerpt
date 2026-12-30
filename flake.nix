@@ -1,5 +1,5 @@
 {
-  description = "The excerpt development shell, every tool the gate runs, and the excerpt binary as a package, pinned by the lock.";
+  description = "excerpt: its development shell, a shell for profiling, and its binary as a package.";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -14,48 +14,32 @@
     let
       systems = [
         "aarch64-darwin"
-        "x86_64-darwin"
         "aarch64-linux"
         "x86_64-linux"
       ];
+      tool = (builtins.fromJSON (builtins.readFile ./.claude-plugin/marketplace.json)).name;
       pkgsFor =
         system:
         import nixpkgs {
           inherit system;
           overlays = [ rust-overlay.overlays.default ];
         };
-      # The toolchain is the one `rust-toolchain.toml` pins, so CI's rustup and this
-      # shell resolve the same compiler from one file.
       toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
       shellFor =
-        system:
+        system: extraPackages:
         let
           pkgs = pkgsFor system;
         in
         pkgs.mkShell {
-          # Set inside this shell alone, so a recipe can tell it already stands in it
-          # and need not enter it again.
-          EXCERPT_SHELL = "1";
-          # Cargo fetches git dependencies through `git`, which authenticates the way the
-          # user's git configuration says, an `insteadOf` rewriting GitHub's https URLs to
-          # ssh among it; cargo's built-in client authenticates over ssh through an agent
-          # alone.
-          # https://doc.rust-lang.org/cargo/reference/config.html#netgit-fetch-with-cli
-          # — checked 2026-10-30
+          TOOL_SHELL = tool;
           CARGO_NET_GIT_FETCH_WITH_CLI = "true";
-          # samply records a benchmark under the profiling profile and serves what it
-          # recorded to the browser's profiler view on the local machine.
           packages = [
             (toolchainFor pkgs)
             pkgs.git
             pkgs.just
-            pkgs.samply
-          ];
+          ]
+          ++ extraPackages;
         };
-      # The binary, built by the pinned toolchain from the manifest, its lock, the crate's
-      # sources, the benches, whose files cargo reads to parse a manifest declaring them,
-      # and the workspace's other member, whose manifest and targets cargo reads to load
-      # the workspace. The tests are the gate's, so the build runs none.
       packageFor =
         system:
         let
@@ -69,32 +53,29 @@
           manifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
         in
         rustPlatform.buildRustPackage {
-          pname = "excerpt";
-          version = manifest.package.version;
+          pname = tool;
+          version = manifest.workspace.package.version;
           src = fileset.toSource {
             root = ./.;
             fileset = fileset.unions [
               ./Cargo.toml
               ./Cargo.lock
-              ./benches
-              ./src
-              ./measure/Cargo.toml
-              ./measure/src
+              ./crates
             ];
           };
-          # A git dependency's sources are fetched by their hash, which a build refuses to
-          # start without; the first build after a pin moves fails printing the new one.
           cargoLock = {
             lockFile = ./Cargo.lock;
             outputHashes."claude-code-transcript-0.1.0" = "sha256-2XdZlgKdsKRRgc8UWKqV5L1oferi/HuzAvEghqN5YQU=";
           };
+          cargoBuildFlags = [ "--package=${tool}-cli" ];
           doCheck = false;
-          meta.mainProgram = "excerpt";
+          meta.mainProgram = tool;
         };
     in
     {
       devShells = nixpkgs.lib.genAttrs systems (system: {
-        default = shellFor system;
+        default = shellFor system [ ];
+        profile = shellFor system [ (pkgsFor system).samply ];
       });
       packages = nixpkgs.lib.genAttrs systems (system: {
         default = packageFor system;

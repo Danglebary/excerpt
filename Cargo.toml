@@ -1,81 +1,33 @@
-[package]
-name = "excerpt"
-version = "0.7.1"
-edition = "2024"
-# The least compiler the crate is built with, the stable release `rust-toolchain.toml`
-# pins rather than the floor a dependency declares.
-rust-version = "1.99"
-description = "Prints a source file's outline, one of its items whole by name or by line, or the lines that use a name beneath their items, so a reader never guesses a line range"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/Danglebary/excerpt"
-
-# The binary's crate stands at the workspace's root, so a cargo command run here builds,
-# tests, and releases it alone unless it is told `--workspace`.
-# https://doc.rust-lang.org/cargo/reference/workspaces.html#the-default-members-field
-# — checked 2026-10-30
 [workspace]
-members = ["measure"]
+members = ["crates/*"]
+resolver = "3"
 
-[dependencies]
-# ripgrep's directory walker, which skips what `.gitignore` and hidden paths name the way
-# git does; reimplementing those rules is the part a hand-rolled walk gets wrong.
+[workspace.package]
+version = "0.8.0"
+edition = "2024"
+description = "Prints Rust and TypeScript code by item: a file's outline, one item whole, or each use of a name."
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+claude-code-transcript = { git = "https://github.com/Danglebary/claude-code-transcript", tag = "v0.1.0" }
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+excerpt = { path = "crates/excerpt" }
+excerpt-measure = { path = "crates/excerpt-measure" }
 ignore = "0.4.33"
-# The parser and its grammars. A grammar is C that cargo compiles into the binary, so a
-# language costs build time and binary size, and only languages measured in use are in.
+jiff = { version = "0.2.38", default-features = false, features = ["std"] }
+mimalloc = { version = "0.1.52", default-features = false, features = ["override"] }
+serde_json = "1.0.152"
 tree-sitter = "0.27.1"
+tree-sitter-bash = "0.25.1"
 tree-sitter-rust = "0.24.2"
 tree-sitter-typescript = "0.23.2"
-# The shell's grammar, which `guard` reads a hook's Bash command with, so quoting,
-# heredocs, redirects, and substitutions are parsed as bash parses them.
-tree-sitter-bash = "0.25.1"
-# The hook input `guard` reads is JSON on stdin.
-serde_json = "1.0.152"
 unicode-ident = "1.0.26"
-
-# On musl, the allocator for every allocation, tree-sitter's C ones included: the
-# `override` feature defines `malloc` and the functions beside it, which the linker
-# resolves in place of the C library's. musl's own allocator takes one process-wide lock
-# on every call, which serializes parsing across threads, and std offers no other
-# allocator. On glibc mimalloc's startup costs more than it saves on the calls most made,
-# so the C library's allocator serves there.
-# https://git.musl-libc.org/cgit/musl/tree/src/malloc/mallocng/glue.h — checked 2026-10-11
-[target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1.52", default-features = false, features = ["override"] }
-
-# Criterion's default features add rayon and plotters, which parallelize its analysis
-# and draw its charts; the benches read neither, so only its cargo harness is taken.
-[dev-dependencies]
-criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
-
-# The library's and the binary's unit tests run under libtest, which refuses criterion's
-# options such as `--save-baseline`; with `bench` off for both, `cargo bench` runs the
-# criterion benches alone and hands those options to them.
-[lib]
-bench = false
-
-[[bin]]
-name = "excerpt"
-path = "src/main.rs"
-bench = false
-
-[[bench]]
-name = "outline"
-harness = false
-
-[[bench]]
-name = "process"
-harness = false
-
-[lints]
-workspace = true
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# A programmer error crashes, and it crashes through `assert!` or `unreachable!` with
-# a message at the site, so a failure names what it found rather than where it fell:
-# `unwrap`, `expect`, and a bare `panic!` are denied, and so are the implicit panics of
-# indexing, slicing, and arithmetic, which carry no message.
 [workspace.lints.clippy]
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
@@ -90,31 +42,12 @@ string_slice = "deny"
 panic = "deny"
 exit = "deny"
 as_conversions = "deny"
-# An invariant a let-else cannot hold is stated as an unreachable arm.
-unreachable = "allow"
-# The lint flags every assertion in a function returning a result, and a programmer
-# error there crashes rather than becoming an error its caller handles.
-panic_in_result_fn = "allow"
-# The lint asks for the panic's message to be matched, which is an assertion on prose;
-# the fixture isolating one assertion is what makes the bare attribute fail for one
-# reason.
-should_panic_without_expect = "allow"
-# The lint rewrites an explicit match into a combinator over closures, which puts
-# both branches and their bindings in one expression a reader has to unwind.
-option_if_let_else = "allow"
-# A compound condition is written as nested `if`s so each half can carry its own
-# `else` and a failure names which half broke; the collapse this lint asks for fuses
-# them back into one condition.
-collapsible_if = "allow"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+option_if_let_else = "allow" # The lint turns a plain match into closures that a reader has to unwind.
+collapsible_if = "allow" # Nested ifs let each half of a condition carry its own else.
+should_panic_without_expect = "allow" # The lint wants a panic's message matched, which ties the test to its wording.
 
-# The release profile is stated in full rather than left to cargo's defaults, so the
-# binary's shape reads from here. `strip` drops symbols and debug info from the
-# binary; `lto = "thin"` inlines across crates at a fraction of fat LTO's cost;
-# `codegen-units = 1` hands LTO the whole program as one unit; `panic = "abort"` ends
-# the process at a failed assertion rather than unwinding, which is what lets a
-# production `assert!` be the default: an unwind runs destructors over state the
-# assertion has just found corrupt. `overflow-checks` crashes an overflow the
-# arithmetic lint did not reach, where release would otherwise wrap it silently.
 [profile.release]
 strip = true
 lto = "thin"
@@ -122,10 +55,6 @@ codegen-units = 1
 panic = "abort"
 overflow-checks = true
 
-# The profiling profile is the release binary with its symbols and line tables kept, so
-# a sampling profiler attributes time to the code that ships rather than to a debug
-# build whose costs differ. `strip = "none"` overrides the release strip, which would
-# leave a profile of bare addresses.
 [profile.profiling]
 inherits = "release"
 debug = "line-tables-only"

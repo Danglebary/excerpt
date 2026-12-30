@@ -1,0 +1,24 @@
+[package]
+name = "excerpt-measure"
+version.workspace = true
+edition.workspace = true
+description = "Figures about excerpt's guard, computed from Claude Code's transcripts"
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+claude-code-transcript.workspace = true
+excerpt.workspace = true
+jiff.workspace = true
+serde_json.workspace = true
+
+[lib]
+bench = false
+
+[[bin]]
+name = "excerpt-measure"
+path = "src/main.rs"
+bench = false
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs the latest excerpt release for this machine. It is shell because it runs
-# before any excerpt binary exists; everything else in the repository is Rust.
+# before any excerpt binary exists.
 #
 #   curl --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/Danglebary/excerpt/main/install.sh | sh
 #
