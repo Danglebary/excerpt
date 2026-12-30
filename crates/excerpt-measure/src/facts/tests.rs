@@ -423,13 +423,17 @@ mod given_searches {
         let rows = [
             ("excerpt show plan src/plan.rs", Next::Show),
             ("just excerpt show plan", Next::Show),
+            ("just run show plan", Next::Show),
             ("excerpt uses plan", Next::Uses),
             ("just excerpt uses plan src/", Next::Uses),
+            ("just run uses plan src/", Next::Uses),
             ("excerpt outline src/plan.rs", Next::Outline),
+            ("just run outline src/plan.rs", Next::Outline),
             ("sed -n 5,9p a.rs", Next::ShellRead),
             ("grep -rn Fold src/", Next::Search),
             ("cargo test", Next::Other),
             ("echo excerpt; echo show", Next::Other),
+            ("just run --version", Next::Other),
         ];
         for (text, next) in rows {
             let searches = searches_followed_by("Bash", &bash(text));

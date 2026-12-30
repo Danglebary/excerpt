@@ -48,6 +48,9 @@ pub const USES_SUBCOMMAND: &str = "uses";
 const SEARCH_WORDS: [&str; 3] = ["rg", "grep", USES_SUBCOMMAND];
 const EXCERPT_PROGRAM: &str = "excerpt";
 const EXCERPT_WORDS: usize = 2;
+const RECIPE_RUNNER: &str = "just";
+const RUN_RECIPE: &str = "run";
+const RECIPE_WORDS: usize = 2;
 const CURRENT_DIRECTORY: &str = ".";
 const PARENT_DIRECTORY: &str = "..";
 const PATH_SEPARATOR: char = '/';
@@ -129,6 +132,9 @@ fn subcommand_end(simple: &SimpleCommand, subcommand: &str) -> Option<usize> {
             return Some(1);
         }
     }
+    if runs_from_the_tree(simple, subcommand) {
+        return Some(RECIPE_WORDS);
+    }
     let pair_start = simple
         .arguments
         .windows(EXCERPT_WORDS)
@@ -137,6 +143,16 @@ fn subcommand_end(simple: &SimpleCommand, subcommand: &str) -> Option<usize> {
         unreachable!("a pair found ends within the arguments")
     };
     Some(end)
+}
+
+fn runs_from_the_tree(simple: &SimpleCommand, subcommand: &str) -> bool {
+    if simple.program != RECIPE_RUNNER {
+        return false;
+    }
+    match simple.arguments.as_slice() {
+        [Some(recipe), Some(word), ..] if recipe == RUN_RECIPE => word == subcommand,
+        _ => false,
+    }
 }
 
 fn names_subcommand(pair: &[Option<String>], subcommand: &str) -> bool {

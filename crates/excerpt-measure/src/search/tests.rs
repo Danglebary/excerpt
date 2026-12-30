@@ -198,6 +198,7 @@ mod given_a_command_running_a_searcher {
             ("fgrep -rn plan src", Program::Grep),
             ("excerpt uses plan src", Program::Uses),
             ("just excerpt uses plan src", Program::Uses),
+            ("just run uses plan src", Program::Uses),
             ("cargo test | rg FAILED; excerpt uses plan", Program::Uses),
         ];
 
@@ -219,6 +220,7 @@ mod given_an_excerpt_uses_command {
                 "just excerpt uses plan",
                 uses(Pattern::Identifier, Scope::Tree),
             ),
+            ("just run uses plan", uses(Pattern::Identifier, Scope::Tree)),
             (
                 "excerpt uses plan src/plan.rs",
                 uses(Pattern::Identifier, Scope::CodeFiles),
@@ -270,6 +272,10 @@ mod given_an_excerpt_uses_command {
                 uses(Pattern::Identifier, Scope::CodeFiles),
             ),
             (
+                "just run uses --after src/a.rs:12 plan src/plan.rs",
+                uses(Pattern::Identifier, Scope::CodeFiles),
+            ),
+            (
                 "excerpt uses plan src --after \"$PLACE\"",
                 uses(Pattern::Identifier, Scope::Tree),
             ),
@@ -293,6 +299,7 @@ mod given_an_excerpt_uses_command {
         let rows = [
             "excerpt uses",
             "just excerpt uses",
+            "just run uses",
             "excerpt uses --after src/a.rs:12",
             "excerpt uses plan --after",
             "excerpt uses --bogus plan",
@@ -312,6 +319,11 @@ mod given_an_excerpt_uses_command {
         let rows = [
             "excerpt show plan src/uses.rs",
             "excerpt outline src/uses.rs",
+            "just run show plan src/uses.rs",
+            "just run",
+            "just uses plan",
+            "just check run uses plan",
+            "echo run uses plan",
             "echo uses plan",
             "cat src/uses.rs",
         ];
