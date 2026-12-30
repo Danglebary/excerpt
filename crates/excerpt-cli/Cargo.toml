@@ -18,6 +18,7 @@ mimalloc.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true
+excerpt-measure.workspace = true
 
 [[bin]]
 name = "excerpt"

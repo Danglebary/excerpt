@@ -7,6 +7,7 @@ use excerpt::select::LineRange;
 use super::*;
 
 mod documents;
+mod measured_uses;
 
 fn parsed(words: &[&str]) -> Answer {
     let mut arguments = vec![OsString::from(TOOL)];

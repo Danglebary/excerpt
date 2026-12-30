@@ -28,7 +28,7 @@ Each layer knows only the one below it. A new decision goes into the library, wi
 
 The library's `report` words every message except those about the arguments, about files found or not read, and about a hook's input. The program words these, in `grammar`, `file_message`, and `hook`. How the guard judges a command and what it replaces stands in `crates/excerpt/src/guard/AGENTS.md`.
 
-`crates/excerpt-measure/`, the program behind `just measure`, is neither released nor installed. It is split the same way, though only habit keeps its library from files. Its verdicts come from excerpt's library in the same tree, so a figure and the guard it measures are one commit. It can't use the program's grammar, so its `uses_arguments` reads the words of a recorded `excerpt uses` call by the same rules, and a change to those arguments is made in both.
+`crates/excerpt-measure/`, the program behind `just measure`, is neither released nor installed. It is split the same way, though only habit keeps its library from files. Its verdicts come from excerpt's library in the same tree, so a figure and the guard it measures are one commit. It can't use the program's grammar, so its `uses_arguments` reads the words of a recorded `excerpt uses` call by the same rules, and a change to those arguments is made in both. A test, `crates/excerpt-cli/src/cli/tests/measured_uses.rs`, holds the two equal.
 
 ### Items and names
 
@@ -62,6 +62,7 @@ Each module's own tests stand beside it in a `tests.rs`. The rest:
 - `crates/excerpt-cli/tests/plugin.rs` holds the plugin's version and description to the workspace and runs each hook, which has to end within its `timeout`.
 - `crates/excerpt-cli/tests/documents.rs` holds the README's exit table equal to the help's, and what the README says of a few commands to the guard's verdicts.
 - `crates/excerpt-cli/src/cli/tests/documents.rs` parses every `excerpt` command that opens a line in a code block of the README or the skill, and every one the help, the subagents' briefing, and the guard's refusals show.
+- `crates/excerpt-cli/src/cli/tests/measured_uses.rs` gives every list of up to four words to `excerpt uses` and to the measures' reading of it, its words holding each flag the program takes, and wants one answer from both. The program's crate depends on the measures' for this test alone.
 - The Rust in `README.md` runs as a test of the library, so a block there that is not Rust names its language.
 
 No test holds the rest of what those documents say, so read them again when what they describe changes.

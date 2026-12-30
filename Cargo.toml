@@ -14,6 +14,7 @@ claude-code-transcript = { git = "https://github.com/Danglebary/claude-code-tran
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 excerpt = { path = "crates/excerpt" }
+excerpt-measure = { path = "crates/excerpt-measure" }
 ignore = "0.4.33"
 jiff = { version = "0.2.38", default-features = false, features = ["std"] }
 mimalloc = { version = "0.1.52", default-features = false, features = ["override"] }

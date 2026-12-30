@@ -19,7 +19,7 @@ mod given_the_words_after_uses {
     use super::*;
 
     #[test]
-    fn when_the_program_takes_them_then_the_name_and_the_paths_are_read() {
+    fn when_they_name_something_then_the_name_and_the_paths_are_read() {
         let rows: [(&str, &str, &[&str]); 18] = [
             ("plan", "plan", &["."]),
             ("plan src tests", "plan", &["src", "tests"]),
@@ -51,7 +51,7 @@ mod given_the_words_after_uses {
     }
 
     #[test]
-    fn when_the_program_refuses_them_then_nothing_is_read() {
+    fn when_they_name_nothing_or_hold_a_malformed_flag_then_nothing_is_read() {
         let rows = [
             "",
             "--",
