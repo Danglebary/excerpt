@@ -1,6 +1,6 @@
 {
   "name": "excerpt",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Prints Rust and TypeScript code by item: a file's outline, one item whole, or each use of a name.",
   "author": {
     "name": "Danglebary"
