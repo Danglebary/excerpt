@@ -670,12 +670,7 @@ mod given_a_command_holding_a_heredoc {
 
     #[test]
     fn when_a_body_line_only_resembles_the_delimiter_then_it_is_refused() {
-        assert_refused(&[
-            "cat > b.sh <<'EOF'\n EOF\ncat a.ts\nEOF",
-            "cat > b.sh <<'EOF'\nEOF \ncat a.ts\nEOF",
-            "cat > b.sh <<'EOF'\nEOF;\ncat a.ts\nEOF",
-            "cat > b.sh <<EOF\nx \\\nEOF\ncat a.ts\nEOF",
-        ]);
+        assert_refused(&["cat > b.sh <<EOF\nx \\\nEOF\ncat a.ts\nEOF"]);
     }
 
     #[test]

@@ -6,7 +6,7 @@ use core::ops::Range;
 
 use tree_sitter::Node;
 
-use super::super::{BARE_WORD_PUNCTUATION, Document, NULL_DEVICE, advance, words};
+use super::super::{BARE_WORD_PUNCTUATION, Document, NULL_DEVICE, advance, commands_in};
 
 const PROGRAMS: [&str; 73] = [
     "awk", "basename", "cargo", "cat", "cd", "cmp", "column", "comm", "cp", "curl", "cut", "date",
@@ -97,7 +97,7 @@ fn is_read_alike(document: &Document<'_>, root: Node<'_>, commands: &[PlainComma
         if node.kind() == "command" {
             let is_scanned = scanned
                 .next()
-                .is_some_and(|command| command.is_node(node, document.text));
+                .is_some_and(|command| command.is_node(node, document));
             if !is_scanned {
                 return false;
             }
@@ -114,8 +114,9 @@ impl PlainCommand {
         self.expansion == Expansion::None
     }
 
-    fn is_node(&self, node: Node<'_>, source: &str) -> bool {
-        let Some(parsed) = words(node, source) else {
+    fn is_node(&self, node: Node<'_>, document: &Document<'_>) -> bool {
+        let commands = commands_in(node, document);
+        let [parsed] = commands.as_slice() else {
             return false;
         };
         let values = parsed.iter().map(|word| word.value.as_deref());
