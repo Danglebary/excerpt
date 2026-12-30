@@ -2,7 +2,6 @@ use std::fmt::Write as _;
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 
-use excerpt::parallel::{ATTEMPT_INPUT_BYTES_MAX, WORKERS_MAX};
 use excerpt::report::{LISTED_MATCHES_MAX, OUTLINE_ITEMS_MAX, USES_LINES_MAX};
 use excerpt::uses::USE_LINE_BYTES_MAX;
 use support::{Scratch, bash_call, lines, read_call, run, run_in_shell, run_with_input};
@@ -155,6 +154,8 @@ pub fn apply(plan: &Plan) {}
 /// The largest file the binary reads, 2 MiB.
 const FILE_BYTES_MAX: usize = 2_097_152;
 const FILES_MAX: usize = 20_000;
+const WORKERS_MAX: usize = 16;
+const ATTEMPT_INPUT_BYTES_MAX: usize = 262_144;
 
 const EXIT_USAGE: i32 = 64;
 
@@ -226,8 +227,9 @@ mod given_outline {
         scratch.write("src/a.rs", "fn a() {}\n");
         scratch.write("src/c.rs", "fn c() {}\n");
         let filler = "    // filler\n";
-        let bytes_max = usize::try_from(ATTEMPT_INPUT_BYTES_MAX).unwrap();
-        let filler_count = (bytes_max / filler.len()).checked_add(1).unwrap();
+        let filler_count = (ATTEMPT_INPUT_BYTES_MAX / filler.len())
+            .checked_add(1)
+            .unwrap();
         let mut large = String::from("fn b() {\n");
         for _ in 0..filler_count {
             large.push_str(filler);

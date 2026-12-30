@@ -13,23 +13,26 @@ use excerpt::guard::{
 };
 use excerpt::item::{self, Outline};
 use excerpt::language::Language;
-use excerpt::parallel::{self, ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use excerpt::query::{self, Answer};
 use excerpt::report::{
-    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, RangeView, Resumed, SideBySide,
+    self, Entry, File, Listing, NameShape, OUTLINE_ITEMS_MAX, RangeView, Resumed, SideBySide, Skip,
     UsesEnd, UsesPage, UsesRequest,
 };
 use excerpt::select::{
     self, AtLine, AtRange, Disposition, FileAnswers, Found, LineQuery, Match, RangeQuery, Selection,
 };
 use excerpt::uses::{self, FileUses, Search};
-use excerpt::visited::{Root, Visit, Visited};
 
 use crate::exit::Exit;
+use crate::parallel::{ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use crate::refusal::Refusal;
+use crate::visited::{Root, Visit, Visited};
 
 mod exit;
+mod file_message;
+mod parallel;
 mod refusal;
+mod visited;
 
 /// The largest file read; a larger one is named as skipped.
 const FILE_BYTES_MAX: u64 = 2_097_152;
@@ -121,7 +124,7 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (Exit, String)> {
         for walked in walker(path) {
             entries = add(entries, 1);
             if entries > ENTRIES_MAX {
-                let reason = report::too_many_files(FILES_MAX);
+                let reason = file_message::too_many_files(FILES_MAX);
                 let refusal = Refusal {
                     failures: &failures,
                     reason: &reason,
@@ -131,7 +134,7 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (Exit, String)> {
             let entry = match walked {
                 Ok(entry) => entry,
                 Err(error) => {
-                    let failure = report::read_failure(path, &error.to_string());
+                    let failure = file_message::read_failure(path, &error.to_string());
                     failures.push_str(&failure);
                     continue;
                 }
@@ -146,7 +149,7 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (Exit, String)> {
                 Visit::First => {}
                 Visit::Repeat => continue,
                 Visit::Full => {
-                    let reason = report::too_many_files(FILES_MAX);
+                    let reason = file_message::too_many_files(FILES_MAX);
                     let refusal = Refusal {
                         failures: &failures,
                         reason: &reason,
@@ -165,7 +168,7 @@ fn collect_sources(paths: &[String]) -> Result<Collected, (Exit, String)> {
         }
     }
     if sources.is_empty() {
-        let reason = report::no_sources(paths);
+        let reason = file_message::no_sources(paths);
         let refusal = Refusal {
             failures: &failures,
             reason: &reason,
@@ -181,18 +184,24 @@ fn resolve_roots(paths: &[String]) -> Result<Vec<Root>, (Exit, String)> {
         let metadata = match fs::metadata(path) {
             Ok(metadata) => metadata,
             Err(error) => {
-                return Err((Exit::Fault, report::read_failure(path, &error.to_string())));
+                return Err((
+                    Exit::Fault,
+                    file_message::read_failure(path, &error.to_string()),
+                ));
             }
         };
         if metadata.is_file() {
             if Language::of_path(Path::new(path)).is_none() {
-                return Err((Exit::Refused, report::unsupported(path)));
+                return Err((Exit::Refused, file_message::unsupported(path)));
             }
         }
         let canonical = match fs::canonicalize(path) {
             Ok(canonical) => canonical,
             Err(error) => {
-                return Err((Exit::Fault, report::read_failure(path, &error.to_string())));
+                return Err((
+                    Exit::Fault,
+                    file_message::read_failure(path, &error.to_string()),
+                ));
             }
         };
         roots.push(Root {
@@ -442,10 +451,13 @@ fn run_outline(paths: &[String]) -> Exit {
                 language: source.language,
                 abridgment,
             },
-            Sourced::TooLarge(bytes) => too_large(*bytes),
-            Sourced::NotText => Entry::NotText,
+            Sourced::TooLarge(bytes) => Entry::Skipped(too_large(*bytes)),
+            Sourced::NotText => Entry::Skipped(Skip::NotText),
             Sourced::Failed(error) => {
-                failures.push_str(&report::read_failure(&source.path, &error.to_string()));
+                failures.push_str(&file_message::read_failure(
+                    &source.path,
+                    &error.to_string(),
+                ));
                 return ControlFlow::Continue(());
             }
         };
@@ -466,9 +478,8 @@ fn run_outline(paths: &[String]) -> Exit {
     emit(&text, &failures, exit)
 }
 
-/// A file of `bytes` the read bound kept closed.
-const fn too_large(bytes: u64) -> Entry<'static> {
-    Entry::TooLarge {
+const fn too_large(bytes: u64) -> Skip {
+    Skip::TooLarge {
         bytes,
         bytes_max: FILE_BYTES_MAX,
     }
@@ -548,7 +559,7 @@ fn run_uses(call: &UsesCall<'_>) -> Exit {
     let walked = match report::resumed(&collected.sources, after, |source| &source.path) {
         Resumed::From(walked) => walked,
         Resumed::Unwalked(place) => {
-            let reason = report::unwalked_after(paths, place);
+            let reason = file_message::unwalked_after(paths, place);
             let refusal = Refusal {
                 failures: &collected.failures,
                 reason: &reason,
@@ -578,15 +589,18 @@ fn run_uses(call: &UsesCall<'_>) -> Exit {
         Sourced::Used(FileUses::Searched(found)) => page.push(&source.path, &found),
         Sourced::Used(FileUses::Screened) => ControlFlow::Continue(()),
         Sourced::TooLarge(bytes) => {
-            notes.push_str(&report::skipped(&source.path, &too_large(bytes)));
+            notes.push_str(&file_message::skipped(&source.path, &too_large(bytes)));
             ControlFlow::Continue(())
         }
         Sourced::NotText => {
-            notes.push_str(&report::skipped(&source.path, &Entry::NotText));
+            notes.push_str(&file_message::skipped(&source.path, &Skip::NotText));
             ControlFlow::Continue(())
         }
         Sourced::Failed(error) => {
-            notes.push_str(&report::read_failure(&source.path, &error.to_string()));
+            notes.push_str(&file_message::read_failure(
+                &source.path,
+                &error.to_string(),
+            ));
             failed = true;
             ControlFlow::Continue(())
         }
@@ -609,7 +623,7 @@ enum Placed {
 
 fn load_place(path: &str) -> Result<Placed, (Exit, String)> {
     let failed = |error: &io::Error| {
-        let message = report::read_failure(path, &error.to_string());
+        let message = file_message::read_failure(path, &error.to_string());
         (Exit::Fault, message)
     };
     let metadata = fs::metadata(path).map_err(|error| failed(&error))?;
@@ -619,7 +633,7 @@ fn load_place(path: &str) -> Result<Placed, (Exit, String)> {
         None
     };
     let Some(language) = language else {
-        return Err((Exit::Refused, report::not_a_source_file(path)));
+        return Err((Exit::Refused, file_message::not_a_source_file(path)));
     };
     let source = Source {
         path: path.to_owned(),
@@ -633,8 +647,11 @@ fn load_place(path: &str) -> Result<Placed, (Exit, String)> {
     };
     match use_source(&source, &load) {
         Sourced::Used(loaded) => Ok(Placed::Loaded(loaded)),
-        Sourced::TooLarge(bytes) => Ok(Placed::Skipped(report::skipped(path, &too_large(bytes)))),
-        Sourced::NotText => Ok(Placed::Skipped(report::skipped(path, &Entry::NotText))),
+        Sourced::TooLarge(bytes) => Ok(Placed::Skipped(file_message::skipped(
+            path,
+            &too_large(bytes),
+        ))),
+        Sourced::NotText => Ok(Placed::Skipped(file_message::skipped(path, &Skip::NotText))),
         Sourced::Failed(error) => Err(failed(&error)),
     }
 }
@@ -767,15 +784,15 @@ fn gather(
             }
             Sourced::Used(Kept::Unanswered) => {}
             Sourced::TooLarge(bytes) => {
-                let note = report::skipped(&source.path, &too_large(bytes));
+                let note = file_message::skipped(&source.path, &too_large(bytes));
                 gathered.notes.push_str(&note);
             }
             Sourced::NotText => {
-                let note = report::skipped(&source.path, &Entry::NotText);
+                let note = file_message::skipped(&source.path, &Skip::NotText);
                 gathered.notes.push_str(&note);
             }
             Sourced::Failed(error) => {
-                let note = report::read_failure(&source.path, &error.to_string());
+                let note = file_message::read_failure(&source.path, &error.to_string());
                 gathered.notes.push_str(&note);
                 gathered.failed = true;
             }

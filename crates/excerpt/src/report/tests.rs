@@ -147,7 +147,7 @@ web/service.ts
             rust_file("b.rs", &second),
             File {
                 path: "c.rs",
-                entry: Entry::NotText,
+                entry: Entry::Skipped(Skip::NotText),
             },
         ];
 
@@ -209,10 +209,10 @@ web/service.ts
     fn when_rendered_holding_a_file_too_large_to_read_then_it_is_named_as_skipped() {
         let files = [File {
             path: "src/generated.rs",
-            entry: Entry::TooLarge {
+            entry: Entry::Skipped(Skip::TooLarge {
                 bytes: 20_000_000,
                 bytes_max: 16_777_216,
-            },
+            }),
         }];
 
         assert_eq!(
@@ -389,14 +389,6 @@ mod given_place_refusals {
             "{message}"
         );
         assert!(message.ends_with("  and 4 more\n"), "{message}");
-    }
-
-    #[test]
-    fn when_the_path_is_not_a_source_file_then_the_extensions_read_are_named() {
-        assert_eq!(
-            not_a_source_file("src"),
-            "excerpt: a place names a line of one .rs, .ts, .mts, .cts, or .tsx file, and src is not one\n"
-        );
     }
 }
 
@@ -1214,19 +1206,6 @@ mod given_a_uses_page {
                 "excerpt: no use of `plan` under src past src/a.rs:9; 0 text matches of `plan` in comments, strings, and the like\n"
                     .to_owned()
             )
-        );
-    }
-
-    #[test]
-    fn when_the_resume_path_is_not_walked_then_the_refusal_names_it() {
-        let paths = src();
-        let after = Place {
-            path: "src/gone.rs".to_owned(),
-            line: 9,
-        };
-        assert_eq!(
-            unwalked_after(&paths, &after),
-            "excerpt: --after names src/gone.rs, which the walk of src does not reach; pass a path as uses printed it\n"
         );
     }
 }

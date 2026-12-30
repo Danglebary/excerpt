@@ -165,14 +165,16 @@ impl Listing {
             "no file is pushed once the bound is reached"
         );
         self.lines.push(file.path.to_owned());
-        let Entry::Outlined {
-            language,
-            abridgment,
-        } = &file.entry
-        else {
-            let reason = skip_reason(&file.entry);
-            self.lines.push(format!("{OUTLINE_INDENT}({reason})"));
-            return ControlFlow::Continue(());
+        let (language, abridgment) = match &file.entry {
+            Entry::Outlined {
+                language,
+                abridgment,
+            } => (*language, *abridgment),
+            Entry::Skipped(skip) => {
+                let reason = skip_reason(skip);
+                self.lines.push(format!("{OUTLINE_INDENT}({reason})"));
+                return ControlFlow::Continue(());
+            }
         };
         let items = &abridgment.outline.items;
         if items.is_empty() {
@@ -187,7 +189,7 @@ impl Listing {
         };
         let shown = items.len().min(room);
         for item in items.iter().take(shown) {
-            self.lines.push(outline_line(item, *language));
+            self.lines.push(outline_line(item, language));
         }
         self.listed = add(self.listed, shown);
         let Some(unshown) = items.len().checked_sub(shown) else {
@@ -614,20 +616,6 @@ fn next_page(request: &UsesRequest<'_>, last: &Place) -> String {
     format!("more uses stand; the next page is: excerpt uses {arguments} --after {after}")
 }
 
-/// # Panics
-///
-/// When no path is walked or the resume line is 0, which parsing the call rules out.
-#[must_use]
-pub fn unwalked_after(paths: &[String], after: &Place) -> String {
-    assert!(!paths.is_empty(), "a uses call walks at least one path");
-    assert!(after.line >= 1, "a resume line is numbered from 1");
-    let Place { path, .. } = after;
-    let walked = paths.join(" ");
-    format!(
-        "excerpt: --after names {path}, which the walk of {walked} does not reach; pass a path as uses printed it\n"
-    )
-}
-
 /// One item's line in an outline: `  104-180 fn plan`, indented by its nesting.
 fn outline_line(item: &Item, language: Language) -> String {
     let lines = item.lines();
@@ -646,13 +634,13 @@ const fn noun_for(count: usize, singular: &'static str, plural: &'static str) ->
     if count == 1 { singular } else { plural }
 }
 
-fn skip_reason(entry: &Entry<'_>) -> String {
-    match entry {
-        Entry::TooLarge { bytes, bytes_max } => {
+#[must_use]
+pub fn skip_reason(skip: &Skip) -> String {
+    match skip {
+        Skip::TooLarge { bytes, bytes_max } => {
             format!("skipped: {bytes} bytes, more than the {bytes_max} excerpt reads")
         }
-        Entry::NotText => "skipped: not UTF-8 text".to_owned(),
-        Entry::Outlined { .. } => unreachable!("an outlined file is listed, not skipped"),
+        Skip::NotText => "skipped: not UTF-8 text".to_owned(),
     }
 }
 
@@ -729,14 +717,6 @@ pub fn too_long(header: &str, count: usize, member_headers: &[String]) -> String
     let mut rendered = vec![format!("{opening}; show one of its members:")];
     rendered.extend(listed(member_headers, member_headers.len()));
     joined(&rendered)
-}
-
-#[must_use]
-pub fn unsupported(path: &str) -> String {
-    format!(
-        "excerpt: {path} is not a file excerpt reads; it reads {}\n",
-        extension_list()
-    )
 }
 
 #[must_use]
@@ -888,39 +868,6 @@ pub fn range_past_end(path: &str, line_count: usize) -> String {
 }
 
 #[must_use]
-pub fn not_a_source_file(path: &str) -> String {
-    format!(
-        "excerpt: a place names a line of one {} file, and {path} is not one\n",
-        extension_list()
-    )
-}
-
-#[must_use]
-pub fn no_sources(paths: &[String]) -> String {
-    format!(
-        "excerpt: no {} file under {}\n",
-        extension_list(),
-        paths.join(" ")
-    )
-}
-
-#[must_use]
-pub fn too_many_files(files_max: usize) -> String {
-    format!("excerpt: the paths hold more than {files_max} source files; name a narrower path\n")
-}
-
-#[must_use]
-pub fn read_failure(path: &str, error: &str) -> String {
-    format!("excerpt: could not read {path}: {error}\n")
-}
-
-/// The note `show` prints for a file it skipped, which may have held a match.
-#[must_use]
-pub fn skipped(path: &str, entry: &Entry<'_>) -> String {
-    format!("excerpt: {path}: {}\n", skip_reason(entry))
-}
-
-#[must_use]
 pub fn usage_fault(fault: &UsageFault) -> String {
     let problem = match fault {
         UsageFault::MissingCommand => {
@@ -985,7 +932,8 @@ pub fn query_fault(fault: &QueryFault) -> String {
 }
 
 /// `.rs, .ts, .mts, .cts, or .tsx`.
-fn extension_list() -> String {
+#[must_use]
+pub fn extension_list() -> String {
     let dotted: Vec<String> = EXTENSIONS
         .iter()
         .map(|extension| format!(".{extension}"))
@@ -1002,10 +950,12 @@ pub enum Entry<'outline> {
         language: Language,
         abridgment: &'outline Abridgment,
     },
-    TooLarge {
-        bytes: u64,
-        bytes_max: u64,
-    },
+    Skipped(Skip),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    TooLarge { bytes: u64, bytes_max: u64 },
     NotText,
 }
 
