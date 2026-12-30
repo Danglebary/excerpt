@@ -457,44 +457,6 @@ mod given_a_guard_denial_naming_no_path {
     }
 }
 
-mod given_a_hook_input_it_cannot_use {
-    use super::*;
-    use crate::guard::HookInputFault;
-
-    #[test]
-    fn when_unreadable_then_the_message_says_why() {
-        assert_eq!(
-            hook_input_unreadable("broken pipe"),
-            "excerpt guard: could not read the hook input: broken pipe\n"
-        );
-    }
-
-    #[test]
-    fn when_malformed_then_the_message_names_what_it_lacks() {
-        let rows = [
-            (
-                HookInputFault::NotJson("expected value at line 1 column 1".to_owned()),
-                "it is not JSON: expected value at line 1 column 1",
-            ),
-            (HookInputFault::NoToolName, "it holds no `tool_name`"),
-            (
-                HookInputFault::NoCommand,
-                "a Bash call holds no `tool_input.command`",
-            ),
-            (
-                HookInputFault::NoFilePath,
-                "a Read call holds no `tool_input.file_path`",
-            ),
-        ];
-        for (fault, detail) in rows {
-            assert_eq!(
-                hook_input_fault(&fault),
-                format!("excerpt guard: the hook input is not what Claude Code sends: {detail}\n")
-            );
-        }
-    }
-}
-
 mod given_a_query_fault {
     use super::*;
 
@@ -624,7 +586,6 @@ mod given_a_usage_fault {
 
 mod given_a_rewrite {
     use super::*;
-    use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
     use crate::guard::Replacement;
 
     fn rewrite(count: usize) -> Rewrite {
@@ -761,7 +722,6 @@ mod given_a_range {
 
 mod given_the_subagent_brief {
     use super::*;
-    use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 
     #[test]
     fn when_rendered_then_it_names_the_reading_commands_and_the_reads_the_guard_refuses() {

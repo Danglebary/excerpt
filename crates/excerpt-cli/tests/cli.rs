@@ -153,6 +153,7 @@ pub fn apply(plan: &Plan) {}
 
 /// The largest file the binary reads, 2 MiB.
 const FILE_BYTES_MAX: usize = 2_097_152;
+const HOOK_INPUT_BYTES_MAX: usize = 4_194_304;
 const FILES_MAX: usize = 20_000;
 const WORKERS_MAX: usize = 16;
 const ATTEMPT_INPUT_BYTES_MAX: usize = 262_144;
@@ -1022,7 +1023,7 @@ mod given_another_c_library {
 
 mod given_guard {
     use super::*;
-    use excerpt::guard::{HOOK_INPUT_BYTES_MAX, SUBAGENT_READ_LINES_MAX};
+    use excerpt::guard::SUBAGENT_READ_LINES_MAX;
 
     #[test]
     fn when_the_command_prints_source_lines_then_it_exits_2_with_the_refusal_on_stderr() {
@@ -1179,7 +1180,7 @@ mod given_guard {
     #[test]
     fn when_the_input_is_past_the_read_bound_then_it_exits_1_without_blocking() {
         let scratch = Scratch::new();
-        let input_bytes = usize::try_from(HOOK_INPUT_BYTES_MAX + 1).unwrap();
+        let input_bytes = HOOK_INPUT_BYTES_MAX + 1;
 
         let (code, _, stderr) = run_with_input(&scratch, &["guard"], &vec![b' '; input_bytes]);
 

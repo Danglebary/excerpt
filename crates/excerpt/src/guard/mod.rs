@@ -1,6 +1,6 @@
 use alloc::borrow::ToOwned;
 use alloc::format;
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::convert::Infallible;
@@ -8,22 +8,15 @@ use core::ops::ControlFlow;
 
 use tree_sitter::{Node, Parser, Tree, TreeCursor};
 
-use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::language::Language;
 
 mod rewrite;
 
 pub use rewrite::{Replacement, Rewrite};
 
-/// The most bytes of hook input the shell reads. A Bash command carrying a heredoc that
-/// creates a large file fits under it; an input past it is a non-blocking error.
-pub const HOOK_INPUT_BYTES_MAX: u64 = 4_194_304;
-
 /// The most lines of a code file a subagent's Read takes whole, naming no `offset` or
 /// `limit`; a longer file is read by item.
 pub const SUBAGENT_READ_LINES_MAX: usize = 300;
-
-const PRE_TOOL_USE_EVENT: &str = "PreToolUse";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -66,21 +59,6 @@ pub enum Reader {
     Cat,
 }
 
-/// What a `PreToolUse` hook input carries for the verdict.
-#[derive(Debug, PartialEq, Eq)]
-pub enum HookInput {
-    Bash(BashCall),
-    Monitor(String),
-    Read(ReadCall),
-    OtherTool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BashCall {
-    pub command: String,
-    pub tool_input: serde_json::Map<String, serde_json::Value>,
-}
-
 /// A Read call as the hook judges it: the file it names, how much of it, and who makes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadCall {
@@ -110,15 +88,6 @@ pub enum ReadScreen {
     LineCountDecides,
 }
 
-/// Every way a hook input fails to be what Claude Code sends.
-#[derive(Debug, PartialEq, Eq)]
-pub enum HookInputFault {
-    NotJson(String),
-    NoToolName,
-    NoCommand,
-    NoFilePath,
-}
-
 /// Words that run the command after them, so the program is read past them.
 const COMMAND_PREFIXES: [&str; 8] = [
     "builtin", "command", "env", "exec", "nice", "nohup", "sudo", "time",
@@ -133,116 +102,6 @@ const STANDARD_OUTPUT: &str = "1";
 const INPUT_OPERATOR: &str = "<";
 const STANDARD_INPUT: &str = "0";
 const NULL_DEVICE: &str = "/dev/null";
-
-/// # Errors
-///
-/// Returns the fault when the input is not JSON or lacks the fields a Bash or Read call
-/// carries.
-pub fn hook_input(input: &[u8]) -> Result<HookInput, HookInputFault> {
-    let value: serde_json::Value = serde_json::from_slice(input)
-        .map_err(|error| HookInputFault::NotJson(error.to_string()))?;
-    let Some(tool) = value.get("tool_name").and_then(serde_json::Value::as_str) else {
-        return Err(HookInputFault::NoToolName);
-    };
-    match tool {
-        "Bash" => bash_call(&value).map(HookInput::Bash),
-        "Monitor" => Ok(monitor_call(&value)),
-        "Read" => read_call(&value).map(HookInput::Read),
-        _ => Ok(HookInput::OtherTool),
-    }
-}
-
-fn monitor_call(value: &serde_json::Value) -> HookInput {
-    let command = value
-        .get("tool_input")
-        .and_then(|tool_input| tool_input.get("command"))
-        .and_then(serde_json::Value::as_str);
-    match command {
-        Some(command) => HookInput::Monitor(command.to_owned()),
-        None => HookInput::OtherTool,
-    }
-}
-
-fn bash_call(value: &serde_json::Value) -> Result<BashCall, HookInputFault> {
-    let Some(tool_input) = value
-        .get("tool_input")
-        .and_then(serde_json::Value::as_object)
-    else {
-        return Err(HookInputFault::NoCommand);
-    };
-    let command = tool_input.get("command");
-    match command.and_then(serde_json::Value::as_str) {
-        Some(command) => Ok(BashCall {
-            command: command.to_owned(),
-            tool_input: tool_input.clone(),
-        }),
-        None => Err(HookInputFault::NoCommand),
-    }
-}
-
-pub struct RewrittenCall<'call> {
-    pub call: &'call BashCall,
-    pub rewrite: &'call Rewrite,
-    pub context: &'call str,
-}
-
-/// # Panics
-///
-/// When `context` is longer than `ADDITIONAL_CONTEXT_CHARACTERS_MAX`, where the model
-/// would see a preview cut short.
-#[must_use]
-pub fn hook_output(rewritten: &RewrittenCall<'_>) -> String {
-    let RewrittenCall {
-        call,
-        rewrite,
-        context,
-    } = *rewritten;
-    let characters = context.chars().count();
-    assert!(
-        characters <= ADDITIONAL_CONTEXT_CHARACTERS_MAX,
-        "the context runs to {characters} characters, past what Claude Code adds whole"
-    );
-    let mut updated_input = call.tool_input.clone();
-    let command = serde_json::Value::from(rewrite.command.as_str());
-    let replaced = updated_input.insert("command".to_owned(), command);
-    assert!(
-        replaced.is_some(),
-        "a rewritten command takes the place of the call's own"
-    );
-    let output = serde_json::json!({
-        "hookSpecificOutput": {
-            "hookEventName": PRE_TOOL_USE_EVENT,
-            "updatedInput": updated_input,
-            "additionalContext": context,
-        }
-    });
-    let line = output.to_string();
-    assert!(!line.contains('\n'), "the output is one line of JSON");
-    format!("{line}\n")
-}
-
-/// The file a Read call's input names, how much of it, and whether a subagent makes it.
-fn read_call(value: &serde_json::Value) -> Result<ReadCall, HookInputFault> {
-    let Some(tool_input) = value.get("tool_input") else {
-        return Err(HookInputFault::NoFilePath);
-    };
-    let Some(path) = tool_input
-        .get("file_path")
-        .and_then(serde_json::Value::as_str)
-    else {
-        return Err(HookInputFault::NoFilePath);
-    };
-    let span = read_span(tool_input);
-    let caller = match value.get("agent_id").and_then(serde_json::Value::as_str) {
-        Some(_) => Caller::Subagent,
-        None => Caller::MainThread,
-    };
-    Ok(ReadCall {
-        path: path.to_owned(),
-        span,
-        caller,
-    })
-}
 
 /// How much of its file a Read takes, from the call's input: lines where it names an
 /// `offset` or a `limit`, and the whole file where it names neither. A null `offset` or

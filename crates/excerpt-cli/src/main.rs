@@ -5,12 +5,8 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use excerpt::brief;
 use excerpt::cli::{self, Command, Place, RangePlace};
-use excerpt::guard::{
-    self, BashCall, Denial, HOOK_INPUT_BYTES_MAX, HookInput, ReadCall, ReadScreen, RewrittenCall,
-    Verdict,
-};
+use excerpt::guard::{self, Denial, ReadCall, ReadScreen, Verdict};
 use excerpt::item::{self, Outline};
 use excerpt::language::Language;
 use excerpt::query::{self, Answer};
@@ -24,12 +20,14 @@ use excerpt::select::{
 use excerpt::uses::{self, FileUses, Search};
 
 use crate::exit::Exit;
+use crate::hook::{BashCall, HOOK_INPUT_BYTES_MAX, HookInput, RewrittenCall};
 use crate::parallel::{ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use crate::refusal::Refusal;
 use crate::visited::{Root, Visit, Visited};
 
 mod exit;
 mod file_message;
+mod hook;
 mod parallel;
 mod refusal;
 mod visited;
@@ -284,15 +282,15 @@ fn run_guard() -> Exit {
     let input = match read_bounded(io::stdin().lock(), HOOK_INPUT_BYTES_MAX) {
         Ok(Bounded::Bytes(input)) => input,
         Ok(Bounded::Longer) => {
-            let message = report::hook_input_unreadable("it is longer than excerpt guard reads");
+            let message = hook::hook_input_unreadable("it is longer than excerpt guard reads");
             return emit("", &message, Exit::HookError);
         }
         Err(error) => {
-            let message = report::hook_input_unreadable(&error.to_string());
+            let message = hook::hook_input_unreadable(&error.to_string());
             return emit("", &message, Exit::HookError);
         }
     };
-    match guard::hook_input(&input) {
+    match hook::hook_input(&input) {
         Ok(HookInput::Bash(call)) => run_bash_guard(&call),
         Ok(HookInput::Monitor(command)) => match guard::refusal(&command) {
             Some(denial) => block(&denial),
@@ -303,7 +301,7 @@ fn run_guard() -> Exit {
             Verdict::Allow | Verdict::Rewrite(_) => Exit::Done,
         },
         Ok(HookInput::OtherTool) => Exit::Done,
-        Err(fault) => emit("", &report::hook_input_fault(&fault), Exit::HookError),
+        Err(fault) => emit("", &hook::hook_input_fault(&fault), Exit::HookError),
     }
 }
 
@@ -312,7 +310,7 @@ fn run_bash_guard(call: &BashCall) -> Exit {
         Verdict::Allow => Exit::Done,
         Verdict::Rewrite(rewrite) => {
             let context = report::guard_rewrite(&rewrite);
-            let output = guard::hook_output(&RewrittenCall {
+            let output = hook::rewritten_call_output(&RewrittenCall {
                 call,
                 rewrite: &rewrite,
                 context: &context,
@@ -332,7 +330,7 @@ fn block(denial: &Denial) -> Exit {
 /// subagent.
 fn run_brief() -> Exit {
     let context = report::subagent_brief();
-    let output = brief::hook_output(&context);
+    let output = hook::subagent_start_output(&context);
     emit(&output, "", Exit::Done)
 }
 

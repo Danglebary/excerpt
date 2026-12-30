@@ -5,9 +5,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-use crate::brief::ADDITIONAL_CONTEXT_CHARACTERS_MAX;
 use crate::cli::{Place, UsageFault};
-use crate::guard::{Denial, HookInputFault, Reader, Rewrite, SUBAGENT_READ_LINES_MAX, shell_word};
+use crate::guard::{Denial, Reader, Rewrite, SUBAGENT_READ_LINES_MAX, shell_word};
 use crate::item::{Item, Lines, Outline};
 use crate::language::{EXTENSIONS, Language};
 use crate::query::QueryFault;
@@ -30,6 +29,11 @@ const LINE_NUMBER_WIDTH: usize = 6;
 /// What every refusal the hook writes opens with, ahead of the read it blocked.
 pub const GUARD_DENIAL_OPENING: &str = "excerpt guard: blocked ";
 const REWRITE_COUNT_CHARACTERS_MAX: usize = 32;
+/// The most characters of a hook's `additionalContext` Claude Code adds as written.
+///
+/// A longer one is saved to a file, and the agent sees its path and a preview.
+/// <https://code.claude.com/docs/en/hooks> — checked 2026-12-30
+pub const ADDITIONAL_CONTEXT_CHARACTERS_MAX: usize = 10_000;
 
 pub const HELP: &str = "\
 excerpt: print a source file's outline, one of its items whole by name or by line, or
@@ -1090,22 +1094,6 @@ pub fn subagent_brief() -> String {
     );
     assert!(brief.ends_with('\n'), "the brief ends its last line");
     brief
-}
-
-#[must_use]
-pub fn hook_input_unreadable(detail: &str) -> String {
-    format!("excerpt guard: could not read the hook input: {detail}\n")
-}
-
-#[must_use]
-pub fn hook_input_fault(fault: &HookInputFault) -> String {
-    let detail = match fault {
-        HookInputFault::NotJson(message) => format!("it is not JSON: {message}"),
-        HookInputFault::NoToolName => "it holds no `tool_name`".to_owned(),
-        HookInputFault::NoCommand => "a Bash call holds no `tool_input.command`".to_owned(),
-        HookInputFault::NoFilePath => "a Read call holds no `tool_input.file_path`".to_owned(),
-    };
-    format!("excerpt guard: the hook input is not what Claude Code sends: {detail}\n")
 }
 
 #[cfg(test)]

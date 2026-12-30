@@ -2,7 +2,6 @@
 
 extern crate alloc;
 
-pub mod brief;
 pub mod cli;
 pub mod guard;
 pub mod item;
