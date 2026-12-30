@@ -1,39 +1,25 @@
 [package]
 name = "excerpt"
-version = "0.7.1"
-edition = "2024"
-# The least compiler the crate is built with, the stable release `rust-toolchain.toml`
-# pins rather than the floor a dependency declares.
-rust-version = "1.99"
-description = "Prints a source file's outline, one of its items whole by name or by line, or the lines that use a name beneath their items, so a reader never guesses a line range"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/Danglebary/excerpt"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+publish.workspace = true
 
 [dependencies]
-# The parser and its grammars. A grammar is C that cargo compiles into the binary, so a
-# language costs build time and binary size, and only languages measured in use are in.
-tree-sitter = "0.27.1"
-tree-sitter-rust = "0.24.2"
-tree-sitter-typescript = "0.23.2"
-# The shell's grammar, which `guard` reads a hook's Bash command with, so quoting,
-# heredocs, redirects, and substitutions are parsed as bash parses them.
-tree-sitter-bash = "0.25.1"
-# The hook input `guard` reads is JSON on stdin.
-serde_json = "1.0.152"
-unicode-ident = "1.0.26"
+serde_json.workspace = true
+tree-sitter.workspace = true
+tree-sitter-bash.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-typescript.workspace = true
+unicode-ident.workspace = true
 
-# The outline bench times parsing under the allocator the binary takes on musl.
-[target.'cfg(target_env = "musl")'.dev-dependencies]
-mimalloc = { version = "0.1.52", default-features = false, features = ["override"] }
-
-# Criterion's default features add rayon and plotters, which parallelize its analysis
-# and draw its charts; the benches read neither, so only its cargo harness is taken.
 [dev-dependencies]
-criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+criterion.workspace = true
 
-# The library's unit tests run under libtest, which refuses criterion's options such as
-# `--save-baseline`; with `bench` off, `cargo bench` runs the criterion benches alone and
-# hands those options to them.
+[target.'cfg(target_env = "musl")'.dev-dependencies]
+mimalloc.workspace = true
+
 [lib]
 bench = false
 

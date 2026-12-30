@@ -119,9 +119,9 @@ The second hook runs `excerpt brief` as each subagent starts. It adds the `outli
 
 ## Development
 
-`just check` is the gate: the format check, clippy with every warning denied, the tests, and Claude Code's plugin validator. The toolchain is the one `rust-toolchain.toml` pins; the flake's shell provides it, and the recipes enter that shell themselves.
+`just check` is the gate: the format check, clippy with every warning denied, the tests, Claude Code's plugin validator, and a build of the Nix package. The toolchain is the one `rust-toolchain.toml` pins; the flake's shell provides it, and the recipes enter that shell themselves.
 
-A release is cut by raising `version` in `crates/excerpt/Cargo.toml`, `crates/excerpt-cli/Cargo.toml`, and `claude-code/excerpt/.claude-plugin/plugin.json` (a test holds the two equal) and merging to `main`; the release workflow builds and publishes it.
+A release is cut by raising `version` in `Cargo.toml` and in `claude-code/excerpt/.claude-plugin/plugin.json` (a test holds the two equal) and merging to `main`; the release workflow builds and publishes it.
 
 ## License
 

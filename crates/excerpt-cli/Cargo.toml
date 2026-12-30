@@ -1,37 +1,28 @@
 [package]
 name = "excerpt-cli"
-version = "0.7.1"
-edition = "2024"
-rust-version = "1.99"
-description = "Prints a source file's outline, one of its items whole by name or by line, or the lines that use a name beneath their items, so a reader never guesses a line range"
-license = "MIT OR Apache-2.0"
-repository = "https://github.com/Danglebary/excerpt"
+version.workspace = true
+edition.workspace = true
+description.workspace = true
+license.workspace = true
+publish.workspace = true
 default-run = "excerpt"
 
 [dependencies]
-excerpt = { path = "../excerpt" }
-# ripgrep's directory walker, which skips what `.gitignore` and hidden paths name the way
-# git does; reimplementing those rules is the part a hand-rolled walk gets wrong.
-ignore = "0.4.33"
+excerpt.workspace = true
+ignore.workspace = true
 
-# On musl, the allocator for every allocation, tree-sitter's C ones included: the
-# `override` feature defines `malloc` and the functions beside it, which the linker
-# resolves in place of the C library's. musl's own allocator takes one process-wide lock
-# on every call, which serializes parsing across threads, and std offers no other
-# allocator. On glibc mimalloc's startup costs more than it saves on the calls most made,
-# so the C library's allocator serves there.
-# https://git.musl-libc.org/cgit/musl/tree/src/malloc/mallocng/glue.h — checked 2026-10-11
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1.52", default-features = false, features = ["override"] }
+mimalloc.workspace = true
 
 [dev-dependencies]
-criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
-serde_json = "1.0.152"
+criterion.workspace = true
+serde_json.workspace = true
 
 [[bin]]
 name = "excerpt"
 path = "src/main.rs"
 bench = false
+doc = false
 
 [[bench]]
 name = "process"
