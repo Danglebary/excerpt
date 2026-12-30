@@ -1,5 +1,6 @@
 use alloc::borrow::ToOwned;
 use alloc::string::String;
+use core::num::NonZeroUsize;
 
 use crate::item::Lines;
 use crate::select::LineRange;
@@ -10,7 +11,7 @@ const RANGE_SEPARATOR: char = '-';
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Place {
     pub path: String,
-    pub line: usize,
+    pub line: NonZeroUsize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +42,7 @@ impl Subject {
     ///
     /// # Panics
     ///
-    /// When a place read from the word names no file or no line, which reading it rules out.
+    /// When a place read from the word names no file, which reading it rules out.
     pub fn from_word(word: &str) -> Result<Self, PlaceFault> {
         match name_word(word) {
             NameWord::Name => Ok(Self::Name(word.to_owned())),
@@ -49,7 +50,6 @@ impl Subject {
             NameWord::BackwardRange => Err(PlaceFault::BackwardRange(word.to_owned())),
             NameWord::Place { path, line } => {
                 assert!(!path.is_empty(), "a place names its file");
-                assert!(line >= 1, "a place's line is numbered from 1");
                 Ok(Self::Line(Place {
                     path: path.to_owned(),
                     line,
@@ -88,7 +88,6 @@ fn after_place(value: &str) -> Option<Place> {
         return None;
     }
     let line = line_number(line_digits)?;
-    assert!(line >= 1, "a resume line is numbered from 1");
     Some(Place {
         path: path.to_owned(),
         line,
@@ -97,8 +96,14 @@ fn after_place(value: &str) -> Option<Place> {
 
 enum NameWord<'word> {
     Name,
-    Place { path: &'word str, line: usize },
-    Range { path: &'word str, range: LineRange },
+    Place {
+        path: &'word str,
+        line: NonZeroUsize,
+    },
+    Range {
+        path: &'word str,
+        range: LineRange,
+    },
     NoLine,
     BackwardRange,
 }
@@ -140,7 +145,7 @@ fn range_word<'word>(path: &'word str, tail: &str) -> NameWord<'word> {
     }
     let range = match (line_number(first), line_number(last)) {
         (Some(first), Some(last)) if last < first => return NameWord::BackwardRange,
-        (Some(first), Some(last)) => LineRange::Between(Lines::new(first, last)),
+        (Some(first), Some(last)) => LineRange::Between(Lines::new(first.get(), last.get())),
         (Some(first), None) if last.is_empty() => LineRange::From(first),
         (None, Some(count)) if first.is_empty() => LineRange::Last(count),
         _ => return NameWord::NoLine,
@@ -148,8 +153,8 @@ fn range_word<'word>(path: &'word str, tail: &str) -> NameWord<'word> {
     NameWord::Range { path, range }
 }
 
-fn line_number(digits: &str) -> Option<usize> {
-    digits.parse::<usize>().ok().filter(|line| *line >= 1)
+fn line_number(digits: &str) -> Option<NonZeroUsize> {
+    digits.parse().ok()
 }
 
 fn is_digits(text: &str) -> bool {

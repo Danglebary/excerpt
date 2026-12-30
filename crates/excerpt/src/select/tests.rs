@@ -2,6 +2,7 @@ use alloc::borrow::ToOwned;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
+use core::num::NonZeroUsize;
 
 use super::*;
 use crate::item::{Item, Kind, Lines};
@@ -393,7 +394,7 @@ mod given_a_line_of_a_file {
         let query = LineQuery {
             items: &items,
             text,
-            line,
+            line: NonZeroUsize::new(line).unwrap(),
         };
         at_line(&query)
     }
@@ -474,6 +475,14 @@ mod given_a_range_of_a_file {
         LineRange::Between(lines)
     }
 
+    fn from(first: usize) -> LineRange {
+        LineRange::From(NonZeroUsize::new(first).unwrap())
+    }
+
+    fn last(count: usize) -> LineRange {
+        LineRange::Last(NonZeroUsize::new(count).unwrap())
+    }
+
     const PLAN: &str = "\
 use std::fs;
 use std::io;
@@ -541,7 +550,7 @@ static_assert!(true);
             ),
             (
                 "a range from a line reaches the file's end",
-                LineRange::From(12),
+                from(12),
                 Reached {
                     printed: vec![2, 3],
                     in_part: vec![1],
@@ -551,7 +560,7 @@ static_assert!(true);
             ),
             (
                 "a range of the last lines counts from the file's end",
-                LineRange::Last(4),
+                last(4),
                 Reached {
                     printed: vec![3],
                     in_part: vec![1],
@@ -580,7 +589,7 @@ static_assert!(true);
             })
         );
         assert_eq!(
-            at("fn a() {}\n", LineRange::Last(40)),
+            at("fn a() {}\n", last(40)),
             AtRange::Reached(Reached {
                 printed: vec![0],
                 ..Reached::default()
@@ -604,11 +613,8 @@ static_assert!(true);
     fn when_it_starts_past_the_file_s_end_then_the_line_count_is_named() {
         let past = AtRange::PastEnd { line_count: 1 };
         assert_eq!(at("fn a() {}\n", between(Lines::new(2, 3))), past);
-        assert_eq!(at("fn a() {}\n", LineRange::From(2)), past);
-        assert_eq!(
-            at("", LineRange::Last(1)),
-            AtRange::PastEnd { line_count: 0 }
-        );
+        assert_eq!(at("fn a() {}\n", from(2)), past);
+        assert_eq!(at("", last(1)), AtRange::PastEnd { line_count: 0 });
     }
 
     #[test]
@@ -619,7 +625,7 @@ static_assert!(true);
         }
 
         assert_eq!(
-            at(&text, LineRange::From(1)),
+            at(&text, from(1)),
             AtRange::Reached(Reached {
                 printed: (0..PRINTED_MATCHES_MAX).collect(),
                 left_out: vec![PRINTED_MATCHES_MAX, PRINTED_MATCHES_MAX + 1],
@@ -640,7 +646,7 @@ static_assert!(true);
         let text = format!("{first}{second}fn third() {{}}\n");
 
         assert_eq!(
-            at(&text, LineRange::From(1)),
+            at(&text, from(1)),
             AtRange::Reached(Reached {
                 printed: vec![0, 2],
                 left_out: vec![1],
@@ -655,24 +661,12 @@ static_assert!(true);
         let text = format!("impl Huge {{\n    fn a() {{}}\n{blank}    fn b() {{}}\n}}\n");
 
         assert_eq!(
-            at(&text, LineRange::From(1)),
+            at(&text, from(1)),
             AtRange::Reached(Reached {
                 printed: vec![1, 2],
                 in_part: vec![0],
                 ..Reached::default()
             })
         );
-    }
-
-    #[test]
-    #[should_panic(expected = "lines are numbered from 1")]
-    fn when_it_starts_from_line_0_then_it_crashes() {
-        let _ = at("fn a() {}\n", LineRange::From(0));
-    }
-
-    #[test]
-    #[should_panic(expected = "a range names at least one line")]
-    fn when_it_names_the_last_0_lines_then_it_crashes() {
-        let _ = at("fn a() {}\n", LineRange::Last(0));
     }
 }

@@ -34,7 +34,6 @@ pub fn unsupported(path: &str) -> String {
 
 pub fn unwalked_after(paths: &[String], after: &Place) -> String {
     assert!(!paths.is_empty(), "a uses call walks at least one path");
-    assert!(after.line >= 1, "a resume line is numbered from 1");
     let Place { path, .. } = after;
     let walked = paths.join(" ");
     format!(

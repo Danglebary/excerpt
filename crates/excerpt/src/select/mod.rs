@@ -1,5 +1,6 @@
 use alloc::vec::Vec;
 use core::fmt;
+use core::num::NonZeroUsize;
 use core::ops::RangeInclusive;
 
 use crate::item::{self, Item, Lines};
@@ -143,7 +144,7 @@ pub enum Holding {
 pub struct LineQuery<'file> {
     pub items: &'file [Item],
     pub text: &'file str,
-    pub line: usize,
+    pub line: NonZeroUsize,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -157,11 +158,11 @@ pub enum AtLine {
 
 /// # Panics
 ///
-/// When the query's line is 0, since lines are numbered from 1.
+/// When an item ends past the text's last line, which the outline of that text rules out.
 #[must_use]
 pub fn at_line(query: &LineQuery<'_>) -> AtLine {
     let LineQuery { items, text, line } = *query;
-    assert!(line >= 1, "lines are numbered from 1");
+    let line = line.get();
     let line_count = text.lines().count();
     if line > line_count {
         return AtLine::PastEnd { line_count };
@@ -245,28 +246,24 @@ const fn holds(item: &Item, line: usize) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LineRange {
     Between(Lines),
-    From(usize),
-    Last(usize),
+    From(NonZeroUsize),
+    Last(NonZeroUsize),
 }
 
 impl LineRange {
-    /// # Panics
-    ///
-    /// When the range starts from line 0 or names the last 0 lines.
     #[must_use]
     pub fn within(self, line_count: usize) -> Option<Lines> {
         let (first, last) = match self {
             Self::Between(lines) => (lines.first(), lines.last().min(line_count)),
-            Self::From(first) => (first, line_count),
+            Self::From(first) => (first.get(), line_count),
             Self::Last(count) => {
-                assert!(count >= 1, "a range names at least one line");
-                let Some(first) = line_count.saturating_sub(count).checked_add(1) else {
+                let skipped = line_count.saturating_sub(count.get());
+                let Some(first) = skipped.checked_add(1) else {
                     unreachable!("a line number fits a usize");
                 };
                 (first, line_count)
             }
         };
-        assert!(first >= 1, "lines are numbered from 1");
         if first > last {
             return None;
         }

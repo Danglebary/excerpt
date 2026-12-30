@@ -324,7 +324,7 @@ mod given_place_refusals {
     fn place(line: usize) -> Place {
         Place {
             path: "src/lib.rs".to_owned(),
-            line,
+            line: NonZeroUsize::new(line).unwrap(),
         }
     }
 
@@ -991,7 +991,7 @@ mod given_a_uses_page {
         let paths = src();
         let after = Place {
             path: "src/a.rs".to_owned(),
-            line: 3,
+            line: NonZeroUsize::new(3).unwrap(),
         };
         let uses = searched(file_lines(2, 4), vec![1, 3, 5]);
         let expected = [
@@ -1045,7 +1045,7 @@ mod given_a_uses_page {
         let paths = src();
         let after = Place {
             path: "src/a.rs".to_owned(),
-            line: 9,
+            line: NonZeroUsize::new(9).unwrap(),
         };
         assert_eq!(
             paged(
@@ -1072,7 +1072,7 @@ mod given_a_resume_point {
     fn place(path: &str) -> Place {
         Place {
             path: path.to_owned(),
-            line: 4,
+            line: NonZeroUsize::new(4).unwrap(),
         }
     }
 

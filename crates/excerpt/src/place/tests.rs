@@ -1,12 +1,17 @@
 use alloc::format;
+use core::num::NonZeroUsize;
 
 use super::*;
 
 fn place(path: &str, line: usize) -> Place {
     Place {
         path: path.to_owned(),
-        line,
+        line: numbered(line),
     }
+}
+
+fn numbered(line: usize) -> NonZeroUsize {
+    NonZeroUsize::new(line).unwrap()
 }
 
 mod given_a_word_to_show {
@@ -33,8 +38,8 @@ mod given_a_word_to_show {
         let rows = [
             ("a.rs:5-7", LineRange::Between(Lines::new(5, 7))),
             ("a.rs:5-5", LineRange::Between(Lines::new(5, 5))),
-            ("a.rs:5-", LineRange::From(5)),
-            ("a.rs:-7", LineRange::Last(7)),
+            ("a.rs:5-", LineRange::From(numbered(5))),
+            ("a.rs:-7", LineRange::Last(numbered(7))),
         ];
         for (word, range) in rows {
             let expected = Subject::Range(RangePlace {

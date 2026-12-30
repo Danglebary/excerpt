@@ -5,6 +5,7 @@ use alloc::borrow::ToOwned;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 
 use tree_sitter::Node;
 
@@ -18,7 +19,10 @@ use crate::item::Lines;
 use crate::language::Language;
 use crate::select::LineRange;
 
-const DEFAULT_LINES: usize = 10;
+const DEFAULT_LINES: NonZeroUsize = match NonZeroUsize::new(10) {
+    Some(lines) => lines,
+    None => unreachable!(),
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rewrite {
@@ -155,7 +159,7 @@ fn sed_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
         let LineRange::Between(lines) = range else {
             return None;
         };
-        if quit_line < lines.last() {
+        if quit_line.get() < lines.last() {
             return None;
         }
     }
@@ -167,19 +171,19 @@ fn sed_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
 
 fn sed_address_range(address: &str) -> Option<LineRange> {
     if address == "$" {
-        return Some(LineRange::Last(1));
+        return Some(LineRange::Last(NonZeroUsize::MIN));
     }
     let Some((first, last)) = address.split_once(',') else {
         let line = line_number(address)?;
-        return lines_between(line, line);
+        return lines_between(line, line.get());
     };
     let first = line_number(first)?;
     if last == "$" {
         return Some(LineRange::From(first));
     }
     let last = match last.strip_prefix('+') {
-        Some(count) => first.checked_add(number(count)?)?,
-        None => line_number(last)?,
+        Some(count) => first.get().checked_add(number(count)?)?,
+        None => line_number(last)?.get(),
     };
     lines_between(first, last)
 }
@@ -211,7 +215,7 @@ fn head_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
         Some(count) => line_number(count)?,
         None => DEFAULT_LINES,
     };
-    let range = lines_between(1, last)?;
+    let range = lines_between(NonZeroUsize::MIN, last.get())?;
     Some(RangeRead { path, range })
 }
 
@@ -249,13 +253,14 @@ fn awk_range<'w>(arguments: &[&'w str]) -> Option<RangeRead<'w>> {
             (known, bound) => known.or(bound),
         };
     }
+    let first = NonZeroUsize::new(first)?;
     let range = match last {
         Some(last) => lines_between(first, last)?,
         None => LineRange::From(first),
     };
     if let Some(action) = action {
         if action.contains("exit") {
-            if last != Some(first) {
+            if last != Some(first.get()) {
                 return None;
             }
             if !action.starts_with("print") {
@@ -302,18 +307,16 @@ fn mirrored(operator: &str) -> Option<&'static str> {
     }
 }
 
-fn lines_between(first: usize, last: usize) -> Option<LineRange> {
-    if first == 0 {
-        return None;
-    }
+fn lines_between(first: NonZeroUsize, last: usize) -> Option<LineRange> {
+    let first = first.get();
     if last < first {
         return None;
     }
     Some(LineRange::Between(Lines::new(first, last)))
 }
 
-fn line_number(text: &str) -> Option<usize> {
-    number(text).filter(|line| *line >= 1)
+fn line_number(text: &str) -> Option<NonZeroUsize> {
+    NonZeroUsize::new(number(text)?)
 }
 
 fn number(text: &str) -> Option<usize> {

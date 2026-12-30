@@ -20,7 +20,7 @@ mod given_a_uses_page {
         let paths = ["src".to_owned()];
         let after = Place {
             path: "src/gone.rs".to_owned(),
-            line: 9,
+            line: std::num::NonZeroUsize::new(9).unwrap(),
         };
         assert_eq!(
             unwalked_after(&paths, &after),

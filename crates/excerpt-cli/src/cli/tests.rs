@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::os::unix::ffi::OsStringExt;
 
 use excerpt::item::Lines;
@@ -70,7 +71,7 @@ fn uses(name: &str, after: Option<(&str, usize)>, paths: &[&str]) -> Answer {
         name: name.to_owned(),
         after: after.map(|(path, line)| Place {
             path: path.to_owned(),
-            line,
+            line: NonZeroUsize::new(line).unwrap(),
         }),
         paths: owned(paths),
     })
@@ -192,7 +193,7 @@ mod given_a_place {
     fn place(path: &str, line: usize) -> Answer {
         run(Command::ShowPlace(Place {
             path: path.to_owned(),
-            line,
+            line: NonZeroUsize::new(line).unwrap(),
         }))
     }
 

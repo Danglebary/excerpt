@@ -3,6 +3,7 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
+use core::num::NonZeroUsize;
 use core::ops::ControlFlow;
 
 use crate::guard::{Denial, Reader, Rewrite, SUBAGENT_READ_LINES_MAX, shell_word};
@@ -414,7 +415,11 @@ impl<'request> UsesPage<'request> {
         let Some(after) = self.request.after else {
             return 0;
         };
-        if after.path == path { after.line } else { 0 }
+        if after.path == path {
+            after.line.get()
+        } else {
+            0
+        }
     }
 
     fn print_line(&mut self, path: &str, entries: &[UseLine]) {
@@ -423,7 +428,7 @@ impl<'request> UsesPage<'request> {
             if let Some(last) = &self.last_printed {
                 if last.path == path {
                     assert!(
-                        last.line <= entry.number,
+                        last.line.get() <= entry.number,
                         "a file's use lines are printed in line order, a line's entries together"
                     );
                 }
@@ -446,9 +451,12 @@ impl<'request> UsesPage<'request> {
             };
             self.lines.push(line);
             self.printed = add(self.printed, 1);
+            let Some(line_number) = NonZeroUsize::new(number) else {
+                unreachable!("a printed line is numbered from 1");
+            };
             self.last_printed = Some(Place {
                 path: path.to_owned(),
-                line: number,
+                line: line_number,
             });
         }
         assert!(
@@ -543,7 +551,6 @@ fn next_page(request: &UsesRequest<'_>, last: &Place) -> String {
         !request.paths.is_empty(),
         "a uses call walks at least one path"
     );
-    assert!(last.line >= 1, "a printed line is numbered from 1");
     let mut words = vec![shell_word(request.name)];
     for path in request.paths {
         words.push(walked_word(path));
@@ -680,7 +687,7 @@ pub fn unheld(place: &Place) -> String {
 pub fn past_end(place: &Place, line_count: usize) -> String {
     let Place { path, line } = place;
     assert!(
-        *line > line_count,
+        line.get() > line_count,
         "a line past a file's end is beyond its line count"
     );
     let noun = noun_for(line_count, "line", "lines");
