@@ -55,8 +55,8 @@ fn main() -> ExitCode {
     let arguments: Vec<OsString> = std::env::args_os().collect();
     let answer = cli::answer(&arguments);
     let exit = match answer {
-        cli::Answer::Display { text } => emit(&text, "", Exit::Done),
-        cli::Answer::Usage { text } => emit("", &text, Exit::Usage),
+        cli::Answer::Display { text } => emit_output(&text),
+        cli::Answer::Usage { text } => emit_message(&text, Exit::Usage),
         cli::Answer::Run { command } => run(&command),
     };
     ExitCode::from(exit)
@@ -291,11 +291,11 @@ fn run_guard() -> Exit {
         Ok(Bounded::Bytes(input)) => input,
         Ok(Bounded::Longer) => {
             let message = hook::hook_input_unreadable("it is longer than excerpt guard reads");
-            return emit("", &message, Exit::HookError);
+            return emit_message(&message, Exit::HookError);
         }
         Err(error) => {
             let message = hook::hook_input_unreadable(&error.to_string());
-            return emit("", &message, Exit::HookError);
+            return emit_message(&message, Exit::HookError);
         }
     };
     match hook::hook_input(&input) {
@@ -309,7 +309,7 @@ fn run_guard() -> Exit {
             Verdict::Allow | Verdict::Rewrite(_) => Exit::Done,
         },
         Ok(HookInput::OtherTool) => Exit::Done,
-        Err(fault) => emit("", &hook::hook_input_fault(&fault), Exit::HookError),
+        Err(fault) => emit_message(&hook::hook_input_fault(&fault), Exit::HookError),
     }
 }
 
@@ -323,14 +323,14 @@ fn run_bash_guard(call: &BashCall) -> Exit {
                 rewrite: &rewrite,
                 context: &context,
             });
-            emit(&output, "", Exit::Done)
+            emit_output(&output)
         }
         Verdict::Deny(denial) => block(&denial),
     }
 }
 
 fn block(denial: &Denial) -> Exit {
-    emit("", &report::guard_denial(denial), Exit::HookBlock)
+    emit_message(&report::guard_denial(denial), Exit::HookBlock)
 }
 
 /// The Claude Code `SubagentStart` hook: prints the context every subagent starts with.
@@ -339,7 +339,7 @@ fn block(denial: &Denial) -> Exit {
 fn run_brief() -> Exit {
     let context = report::subagent_brief();
     let output = hook::subagent_start_output(&context);
-    emit(&output, "", Exit::Done)
+    emit_output(&output)
 }
 
 /// Judges a Read call, counting its file's lines where the count decides it. A file that
@@ -442,7 +442,7 @@ fn available_threads() -> NonZeroUsize {
 fn run_outline(paths: &[String]) -> Exit {
     let collected = match collect_sources(paths) {
         Ok(collected) => collected,
-        Err((exit, message)) => return emit("", &message, exit),
+        Err((exit, message)) => return emit_message(&message, exit),
     };
     let mut failures = collected.failures;
     let mut listing = Listing::new(OUTLINE_ITEMS_MAX);
@@ -482,7 +482,11 @@ fn run_outline(paths: &[String]) -> Exit {
     } else {
         Exit::Fault
     };
-    emit(&text, &failures, exit)
+    emit(Ending {
+        output: &text,
+        messages: &failures,
+        intended: exit,
+    })
 }
 
 const fn too_large(bytes: u64) -> Skip {
@@ -515,11 +519,11 @@ struct Gathered {
 fn run_show(name: &str, all: bool, paths: &[String]) -> Exit {
     let query = match query::parse(name) {
         Ok(query) => query,
-        Err(fault) => return emit("", &report::query_fault(&fault), Exit::Usage),
+        Err(fault) => return emit_message(&report::query_fault(&fault), Exit::Usage),
     };
     let collected = match collect_sources(paths) {
         Ok(collected) => collected,
-        Err((exit, message)) => return emit("", &message, exit),
+        Err((exit, message)) => return emit_message(&message, exit),
     };
     let gathered = gather(collected, |source, text| {
         let answer = query.answer_in(source.language, &text);
@@ -545,7 +549,11 @@ fn run_show(name: &str, all: bool, paths: &[String]) -> Exit {
     } else {
         shown_exit
     };
-    emit(&printed, &notes, exit)
+    emit(Ending {
+        output: &printed,
+        messages: &notes,
+        intended: exit,
+    })
 }
 
 struct UsesCall<'call> {
@@ -558,11 +566,11 @@ fn run_uses(call: &UsesCall<'_>) -> Exit {
     let UsesCall { name, after, paths } = *call;
     let parsed = match uses::parse(name) {
         Ok(parsed) => parsed,
-        Err(fault) => return emit("", &report::query_fault(&fault), Exit::Usage),
+        Err(fault) => return emit_message(&report::query_fault(&fault), Exit::Usage),
     };
     let collected = match collect_sources(paths) {
         Ok(collected) => collected,
-        Err((exit, message)) => return emit("", &message, exit),
+        Err((exit, message)) => return emit_message(&message, exit),
     };
     let walked = match report::resumed(&collected.sources, after, |source| &source.path) {
         Resumed::From(walked) => walked,
@@ -573,7 +581,7 @@ fn run_uses(call: &UsesCall<'_>) -> Exit {
                 reason: &reason,
             };
             let (exit, message) = refusal::ending(&refusal);
-            return emit("", &message, exit);
+            return emit_message(&message, exit);
         }
     };
     let shape = NameShape::of(&parsed);
@@ -621,7 +629,11 @@ fn run_uses(call: &UsesCall<'_>) -> Exit {
         }
     };
     let exit = if failed { Exit::Fault } else { found_exit };
-    emit(&printed, &notes, exit)
+    emit(Ending {
+        output: &printed,
+        messages: &notes,
+        intended: exit,
+    })
 }
 
 enum Placed {
@@ -670,23 +682,27 @@ fn load_place(path: &str) -> Result<Placed, (Exit, String)> {
 fn run_show_range(place: &RangePlace) -> Exit {
     let loaded = match load_place(&place.path) {
         Ok(Placed::Loaded(loaded)) => loaded,
-        Ok(Placed::Skipped(note)) => return emit(&note, "", Exit::Done),
-        Err((exit, message)) => return emit("", &message, exit),
+        Ok(Placed::Skipped(note)) => return emit_output(&note),
+        Err((exit, message)) => return emit_message(&message, exit),
     };
     let printed = show::by_range(place, &loaded);
-    emit(&printed, "", Exit::Done)
+    emit_output(&printed)
 }
 
 fn run_show_place(place: &Place) -> Exit {
     let loaded = match load_place(&place.path) {
         Ok(Placed::Loaded(loaded)) => loaded,
-        Ok(Placed::Skipped(note)) => return emit("", &note, Exit::Refused),
-        Err((exit, message)) => return emit("", &message, exit),
+        Ok(Placed::Skipped(note)) => return emit_message(&note, Exit::Refused),
+        Err((exit, message)) => return emit_message(&message, exit),
     };
     let Shown { printed, refusal } = show::by_line(place, &loaded);
     match refusal {
-        Some(refusal) => emit(&printed, &refusal, Exit::Refused),
-        None => emit(&printed, "", Exit::Done),
+        Some(refusal) => emit(Ending {
+            output: &printed,
+            messages: &refusal,
+            intended: Exit::Refused,
+        }),
+        None => emit_output(&printed),
     }
 }
 
@@ -755,7 +771,35 @@ fn gather(
     gathered
 }
 
-fn emit(output: &str, messages: &str, intended: Exit) -> Exit {
+#[derive(Clone, Copy)]
+struct Ending<'text> {
+    output: &'text str,
+    messages: &'text str,
+    intended: Exit,
+}
+
+fn emit_output(output: &str) -> Exit {
+    emit(Ending {
+        output,
+        messages: "",
+        intended: Exit::Done,
+    })
+}
+
+fn emit_message(message: &str, intended: Exit) -> Exit {
+    emit(Ending {
+        output: "",
+        messages: message,
+        intended,
+    })
+}
+
+fn emit(ending: Ending<'_>) -> Exit {
+    let Ending {
+        output,
+        messages,
+        intended,
+    } = ending;
     let (exit, note) = match delivery_failure(io::stdout(), output) {
         None => (intended, String::new()),
         Some(error) => (Exit::Fault, answer_unprinted(&error)),

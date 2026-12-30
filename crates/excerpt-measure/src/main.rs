@@ -43,9 +43,9 @@ struct ReadOptions {
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let exit = match cli::parse_arguments(&arguments) {
-        Ok(Command::Help) => emit(report::HELP, "", Exit::Done),
+        Ok(Command::Help) => emit_output(report::HELP),
         Ok(Command::Measure(request)) => run(&request),
-        Err(fault) => emit("", &report::usage_fault(&fault), Exit::Usage),
+        Err(fault) => emit_message(&report::usage_fault(&fault), Exit::Usage),
     };
     ExitCode::from(exit)
 }
@@ -53,16 +53,20 @@ fn main() -> ExitCode {
 /// Measures the store beneath the home folder and prints the tables, or why it could not.
 fn run(request: &Request) -> Exit {
     let Some(home) = std::env::var_os("HOME") else {
-        return emit("", &report::no_home(), Exit::Failed);
+        return emit_message(&report::no_home(), Exit::Failed);
     };
     let projects = store::projects_folder(Path::new(&home));
     match measure(&projects, request) {
         Ok(measured) => {
             let tables = measured.tally.tables();
             let notes = report::passed_over(&measured.passed_over);
-            emit(&tables, &notes, Exit::Done)
+            emit(Ending {
+                output: &tables,
+                messages: &notes,
+                intended: Exit::Done,
+            })
         }
-        Err(message) => emit("", &message, Exit::Failed),
+        Err(message) => emit_message(&message, Exit::Failed),
     }
 }
 
@@ -175,7 +179,35 @@ fn written_since(found: &Found, window: Window) -> bool {
     }
 }
 
-fn emit(output: &str, messages: &str, intended: Exit) -> Exit {
+#[derive(Clone, Copy)]
+struct Ending<'text> {
+    output: &'text str,
+    messages: &'text str,
+    intended: Exit,
+}
+
+fn emit_output(output: &str) -> Exit {
+    emit(Ending {
+        output,
+        messages: "",
+        intended: Exit::Done,
+    })
+}
+
+fn emit_message(message: &str, intended: Exit) -> Exit {
+    emit(Ending {
+        output: "",
+        messages: message,
+        intended,
+    })
+}
+
+fn emit(ending: Ending<'_>) -> Exit {
+    let Ending {
+        output,
+        messages,
+        intended,
+    } = ending;
     let (exit, note) = match delivery_failure(io::stdout(), output) {
         None => (intended, String::new()),
         Some(error) => (Exit::Failed, answer_unprinted(&error)),
