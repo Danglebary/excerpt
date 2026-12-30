@@ -17,6 +17,7 @@ pub mod search_arguments;
 pub mod searches;
 pub mod subagent_reads;
 pub mod tally;
+pub mod uses_arguments;
 pub mod window;
 
 /// A bound a measure reached, past which it counts nothing more.

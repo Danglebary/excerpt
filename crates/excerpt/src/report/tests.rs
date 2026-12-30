@@ -489,105 +489,6 @@ mod given_a_query_fault {
     }
 }
 
-mod given_a_usage_fault {
-    use super::*;
-
-    #[test]
-    fn when_guard_is_given_an_argument_then_the_message_says_it_takes_none() {
-        assert_eq!(
-            usage_fault(&UsageFault::GuardArgument("--strict".to_owned())),
-            "excerpt: guard takes no arguments, and `--strict` is one\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_the_command_is_unknown_then_every_command_is_named() {
-        assert_eq!(
-            usage_fault(&UsageFault::UnknownCommand("find".to_owned())),
-            "excerpt: `find` is not a command; the commands are outline, show, uses, guard, and brief\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_brief_is_given_an_argument_then_the_message_says_it_takes_none() {
-        assert_eq!(
-            usage_fault(&UsageFault::BriefArgument("Explore".to_owned())),
-            "excerpt: brief takes no arguments, and `Explore` is one\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_a_place_is_given_a_path_then_the_message_says_it_takes_none() {
-        assert_eq!(
-            usage_fault(&UsageFault::PlaceAndPath("src".to_owned())),
-            "excerpt: a place names its own file, so show takes no path after it, and `src` is one\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_a_place_is_given_all_then_the_message_says_it_names_one_item() {
-        assert_eq!(
-            usage_fault(&UsageFault::PlaceAndAll),
-            "excerpt: a place names one item, so show takes no --all with it\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_a_place_names_no_line_then_the_message_says_lines_count_from_1() {
-        assert_eq!(
-            usage_fault(&UsageFault::Place(PlaceFault::NoLine(
-                "src/lib.rs:0".to_owned()
-            ))),
-            "excerpt: `src/lib.rs:0` names no line of a file; lines are numbered from 1\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_a_range_ends_before_it_starts_then_the_message_says_so() {
-        let fault = PlaceFault::BackwardRange("a.rs:7-5".to_owned());
-        let message = usage_fault(&UsageFault::Place(fault));
-
-        assert!(
-            message.contains("`a.rs:7-5` names a range that ends before it starts"),
-            "{message}"
-        );
-    }
-
-    #[test]
-    fn when_uses_is_given_no_name_then_the_message_asks_for_one() {
-        assert_eq!(
-            usage_fault(&UsageFault::MissingUsesName),
-            "excerpt: uses needs the name whose uses to find\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_after_is_given_no_value_then_the_message_names_its_shape() {
-        assert_eq!(
-            usage_fault(&UsageFault::AfterValueMissing),
-            "excerpt: --after needs the place a page ended at, written PATH:LINE\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_after_is_given_a_malformed_value_then_the_message_names_it_and_its_shape() {
-        assert_eq!(
-            usage_fault(&UsageFault::Place(PlaceFault::NotAPlace(
-                "src/a.rs:0".to_owned()
-            ))),
-            "excerpt: `src/a.rs:0` is not a place written PATH:LINE, its line numbered from 1\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-
-    #[test]
-    fn when_after_is_given_twice_then_the_message_says_it_takes_one() {
-        assert_eq!(
-            usage_fault(&UsageFault::AfterRepeated),
-            "excerpt: uses takes one --after\nRun `excerpt --help` for the grammar.\n"
-        );
-    }
-}
-
 mod given_a_rewrite {
     use super::*;
     use crate::guard::Replacement;
@@ -766,38 +667,6 @@ mod given_the_subagent_brief {
     }
 }
 
-mod given_the_help {
-    use super::*;
-
-    #[test]
-    fn when_read_then_it_names_every_command_form() {
-        let forms = [
-            "excerpt outline [PATH...]",
-            "excerpt show [--all] NAME [PATH...]",
-            "excerpt show PATH:LINE",
-            "excerpt show PATH:LINE:COLUMN",
-            "excerpt show PATH:FIRST-LAST",
-            "excerpt uses NAME [PATH...] [--after PATH:LINE]",
-        ];
-        for form in forms {
-            assert!(HELP.contains(form), "{form}");
-        }
-    }
-
-    #[test]
-    fn when_read_then_exit_1_names_both_ways_a_resumed_uses_call_is_refused() {
-        let words: Vec<&str> = HELP.split_whitespace().collect();
-        let flowed = words.join(" ");
-        let refusals = [
-            "no line uses the name or none past the --after line",
-            "the walk does not reach the --after file",
-        ];
-        for refusal in refusals {
-            assert!(flowed.contains(refusal), "{refusal}");
-        }
-    }
-}
-
 mod given_a_uses_page {
     use super::*;
     use crate::uses::{Enclosing, Extent, UseLine, Uses};
@@ -962,6 +831,23 @@ mod given_a_uses_page {
             lines.last().copied(),
             Some(
                 "more uses stand; the next page is: excerpt uses plan src 'my tests' --after src/b.rs:40"
+            )
+        );
+    }
+
+    #[test]
+    fn when_a_path_starts_with_a_hyphen_then_the_next_command_names_it_as_no_flag() {
+        let paths = ["-x.rs", "-", "-my tests"].map(str::to_owned);
+        let mut page = UsesPage::new(request(&paths, None));
+        let uses = searched(file_lines(1, 101), Vec::new());
+
+        assert!(page.push("-x.rs", &uses).is_break());
+        let text = printed(page.finish());
+
+        assert_eq!(
+            text.lines().last(),
+            Some(
+                "more uses stand; the next page is: excerpt uses plan ./-x.rs - './-my tests' --after -x.rs:100"
             )
         );
     }

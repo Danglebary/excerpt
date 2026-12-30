@@ -8,6 +8,7 @@ publish.workspace = true
 default-run = "excerpt"
 
 [dependencies]
+clap.workspace = true
 excerpt.workspace = true
 ignore.workspace = true
 serde_json.workspace = true

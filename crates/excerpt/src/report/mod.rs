@@ -5,11 +5,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::ControlFlow;
 
-use crate::cli::UsageFault;
 use crate::guard::{Denial, Reader, Rewrite, SUBAGENT_READ_LINES_MAX, shell_word};
 use crate::item::{Item, Lines, Outline};
 use crate::language::{EXTENSIONS, Language};
-use crate::place::{Place, PlaceFault};
+use crate::place::Place;
 use crate::query::QueryFault;
 use crate::select::{ITEM_LINES_MAX, KEPT_MATCHES_MAX, PRINTED_MATCHES_MAX, Reached};
 use crate::uses::{Enclosing, Extent, Name, USE_LINE_BYTES_MAX, UseLine, Uses};
@@ -27,6 +26,8 @@ const _: () = assert!(
 const OUTLINE_INDENT: &str = "  ";
 /// The width a printed line's number is right-aligned to, the Read tool's.
 const LINE_NUMBER_WIDTH: usize = 6;
+const FLAG_OPENING: char = '-';
+const WORKING_DIRECTORY_PREFIX: &str = "./";
 /// What every refusal the hook writes opens with, ahead of the read it blocked.
 pub const GUARD_DENIAL_OPENING: &str = "excerpt guard: blocked ";
 const REWRITE_COUNT_CHARACTERS_MAX: usize = 32;
@@ -35,79 +36,6 @@ const REWRITE_COUNT_CHARACTERS_MAX: usize = 32;
 /// A longer one is saved to a file, and the agent sees its path and a preview.
 /// <https://code.claude.com/docs/en/hooks> — checked 2026-12-30
 pub const ADDITIONAL_CONTEXT_CHARACTERS_MAX: usize = 10_000;
-
-pub const HELP: &str = "\
-excerpt: print a source file's outline, one of its items whole by name or by line, or
-the lines that use a name, each beneath the item holding it.
-
-Usage:
-  excerpt outline [PATH...]
-      List every item in each file, or in each source file under each directory, with
-      the lines it spans: `src/plan.rs` then `  104-180 fn plan`. Nested items are
-      indented under their container. PATH defaults to the working directory.
-  excerpt show [--all] NAME [PATH...]
-      Print the item NAME names, whole, its doc comments and attributes included, each
-      line numbered. Refused when no item answers NAME, or when several do and --all is
-      absent; the refusal lists them. --all prints every match, up to 20.
-  excerpt show PATH:LINE
-  excerpt show PATH:LINE:COLUMN
-      Print the innermost item holding the line, whole, the way show NAME prints it: the
-      place a compiler error or a stack trace names. A column is ignored. Refused when no
-      item holds the line, such as an import, or when the line is past the file's end.
-  excerpt show PATH:FIRST-LAST
-  excerpt show PATH:FIRST-
-  excerpt show PATH:-COUNT
-      Print the items holding the lines from FIRST to LAST, from FIRST to the file's end,
-      or the file's last COUNT, each whole, up to 20 items and 1,000 lines. An item with
-      members, such as a class, is printed whole where the range covers it, and by the
-      members the range reaches where it does not. What is not printed is named after the
-      items: such a class where the range holds lines of its own, outside its members, the
-      items past the bounds, and the lines no item holds, such as imports.
-  excerpt uses NAME [PATH...] [--after PATH:LINE]
-      Print each line that uses NAME, numbered, beneath the innermost item holding it,
-      or beneath the file's path where no item does. A use is NAME as code, matched
-      against the syntax tree; the uses of a qualified name's last segment that are not
-      tied to it, and NAME's text in comments and strings, are counted after the lines.
-      A page holds up to 100 lines and ends with the command that prints the next one,
-      which resumes --after the last line printed; a line held by more items than that
-      prints 100 of them and counts the rest. NAME takes no kind. Refused when no line
-      uses NAME. PATH defaults to the working directory.
-  excerpt guard
-      The Claude Code hook the plugin runs before each Bash, Monitor, and Read call.
-      Reads the hook's input on stdin. Where a Bash command prints lines of a file
-      excerpt reads through a `sed -n` line range, `awk` line numbers, `head`, `tail`,
-      or `cat`, it prints the JSON that runs the command with each such read replaced by
-      show or outline, or blocks the command where one of them has no exact replacement
-      or the command holds more than common programs and plain or quoted arguments, or
-      where a step after the first read can delete or overwrite files.
-      It blocks a Monitor's command holding one, and a subagent's whole-file Read of a
-      long file.
-  excerpt brief
-      The Claude Code hook the plugin runs as each subagent starts. Prints the JSON that
-      adds the rule on reading code by item to the subagent's context.
-
-NAME is an item's name, optionally qualified by the items it sits in and led by its
-kind, exactly as an outline prints it after the line numbers:
-  plan                       any item named plan
-  Cursor::new  Service.run   the method new of Cursor, the method run of Service
-  impl Cursor                the impl block, not the struct of the same name
-  impl Display for Cursor    a trait impl
-
-Reads .rs, .ts, .mts, .cts, and .tsx. A directory is walked as git sees it: ignored
-and hidden files are skipped, and a file two paths share is read once.
-
-Exit status:
-  0   printed; for a range, also where no item holds its lines
-  1   refused: no item answers, several do, one is too long to print, no item holds the
-      line, no line uses the name or none past the --after line, the walk does not reach
-      the --after file, or a named file is in a language excerpt does not read
-  3   reading a path failed; what was printed may be incomplete
-  64  the arguments are malformed
-guard speaks Claude Code's hook codes for the call it reads: 0 lets the command run, as
-it stands or as the JSON it prints rewrites it, 2 blocks it, and 1 reports a hook input
-it cannot read without blocking the command. No other ending exits 2. brief exits 0 once
-its JSON is printed.
-";
 
 /// One item's line in an outline or a refusal: `src/plan.rs:104-180 fn plan`.
 #[must_use]
@@ -618,12 +546,20 @@ fn next_page(request: &UsesRequest<'_>, last: &Place) -> String {
     assert!(last.line >= 1, "a printed line is numbered from 1");
     let mut words = vec![shell_word(request.name)];
     for path in request.paths {
-        words.push(shell_word(path));
+        words.push(walked_word(path));
     }
     let Place { path, line } = last;
     let after = shell_word(&format!("{path}:{line}"));
     let arguments = words.join(" ");
     format!("more uses stand; the next page is: excerpt uses {arguments} --after {after}")
+}
+
+fn walked_word(path: &str) -> String {
+    let reads_as_a_flag = path.len() > 1 && path.starts_with(FLAG_OPENING);
+    if reads_as_a_flag {
+        return shell_word(&format!("{WORKING_DIRECTORY_PREFIX}{path}"));
+    }
+    shell_word(path)
 }
 
 /// One item's line in an outline: `  104-180 fn plan`, indented by its nesting.
@@ -875,51 +811,6 @@ fn line_list(runs: &[Lines]) -> String {
 pub fn range_past_end(path: &str, line_count: usize) -> String {
     let noun = noun_for(line_count, "line", "lines");
     format!("(the range starts past the end of {path}, which holds {line_count} {noun})\n")
-}
-
-#[must_use]
-pub fn usage_fault(fault: &UsageFault) -> String {
-    let problem = match fault {
-        UsageFault::MissingCommand => {
-            "name a command: outline, show, uses, guard, or brief".to_owned()
-        }
-        UsageFault::UnknownCommand(word) => {
-            format!(
-                "`{word}` is not a command; the commands are outline, show, uses, guard, and brief"
-            )
-        }
-        UsageFault::UnknownFlag(flag) => format!("`{flag}` is not a flag excerpt takes"),
-        UsageFault::MissingName => "show needs the name of the item to print".to_owned(),
-        UsageFault::PlaceAndPath(word) => {
-            format!(
-                "a place names its own file, so show takes no path after it, and `{word}` is one"
-            )
-        }
-        UsageFault::PlaceAndAll => {
-            "a place names one item, so show takes no --all with it".to_owned()
-        }
-        UsageFault::Place(PlaceFault::NoLine(word)) => {
-            format!("`{word}` names no line of a file; lines are numbered from 1")
-        }
-        UsageFault::Place(PlaceFault::BackwardRange(word)) => {
-            format!("`{word}` names a range that ends before it starts")
-        }
-        UsageFault::MissingUsesName => "uses needs the name whose uses to find".to_owned(),
-        UsageFault::AfterValueMissing => {
-            "--after needs the place a page ended at, written PATH:LINE".to_owned()
-        }
-        UsageFault::Place(PlaceFault::NotAPlace(word)) => {
-            format!("`{word}` is not a place written PATH:LINE, its line numbered from 1")
-        }
-        UsageFault::AfterRepeated => "uses takes one --after".to_owned(),
-        UsageFault::GuardArgument(word) => {
-            format!("guard takes no arguments, and `{word}` is one")
-        }
-        UsageFault::BriefArgument(word) => {
-            format!("brief takes no arguments, and `{word}` is one")
-        }
-    };
-    format!("excerpt: {problem}\nRun `excerpt --help` for the grammar.\n")
 }
 
 #[must_use]

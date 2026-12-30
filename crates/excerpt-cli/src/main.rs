@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
@@ -5,7 +6,6 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use excerpt::cli::{self, Command};
 use excerpt::guard::{self, Denial, ReadCall, ReadScreen, Verdict};
 use excerpt::item::{self, Outline};
 use excerpt::language::Language;
@@ -20,14 +20,17 @@ use excerpt::select::{
 };
 use excerpt::uses::{self, FileUses, Search};
 
+use crate::cli::Command;
 use crate::exit::Exit;
 use crate::hook::{BashCall, HOOK_INPUT_BYTES_MAX, HookInput, RewrittenCall};
 use crate::parallel::{ATTEMPT_INPUT_BYTES_MAX, Attempt, Pool, Work};
 use crate::refusal::Refusal;
 use crate::visited::{Root, Visit, Visited};
 
+mod cli;
 mod exit;
 mod file_message;
+mod grammar;
 mod hook;
 mod parallel;
 mod refusal;
@@ -48,27 +51,30 @@ const WORKING_DIRECTORY_PREFIX: &str = "./";
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
-    let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let exit = match cli::parse_arguments(&arguments) {
-        Ok(Command::Help) => emit(report::HELP, "", Exit::Done),
-        Ok(Command::Version) => {
-            let version = format!("excerpt {}\n", env!("CARGO_PKG_VERSION"));
-            emit(&version, "", Exit::Done)
-        }
-        Ok(Command::Outline { paths }) => run_outline(&paths),
-        Ok(Command::Show { name, all, paths }) => run_show(&name, all, &paths),
-        Ok(Command::ShowPlace(place)) => run_show_place(&place),
-        Ok(Command::ShowRange(place)) => run_show_range(&place),
-        Ok(Command::Uses { name, after, paths }) => run_uses(&UsesCall {
-            name: &name,
-            after: after.as_ref(),
-            paths: &paths,
-        }),
-        Ok(Command::Guard) => run_guard(),
-        Ok(Command::Brief) => run_brief(),
-        Err(fault) => emit("", &report::usage_fault(&fault), Exit::Usage),
+    let arguments: Vec<OsString> = std::env::args_os().collect();
+    let answer = cli::answer(&arguments);
+    let exit = match answer {
+        cli::Answer::Display { text } => emit(&text, "", Exit::Done),
+        cli::Answer::Usage { text } => emit("", &text, Exit::Usage),
+        cli::Answer::Run { command } => run(&command),
     };
     ExitCode::from(exit)
+}
+
+fn run(command: &Command) -> Exit {
+    match command {
+        Command::Outline { paths } => run_outline(paths),
+        Command::Show { name, all, paths } => run_show(name, *all, paths),
+        Command::ShowPlace(place) => run_show_place(place),
+        Command::ShowRange(place) => run_show_range(place),
+        Command::Uses { name, after, paths } => run_uses(&UsesCall {
+            name,
+            after: after.as_ref(),
+            paths,
+        }),
+        Command::Guard => run_guard(),
+        Command::Brief => run_brief(),
+    }
 }
 
 /// A source file to read: the path it is shown by, and its language.

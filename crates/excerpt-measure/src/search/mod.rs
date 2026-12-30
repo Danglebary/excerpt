@@ -1,12 +1,12 @@
 use std::path::Path;
 
-use excerpt::cli::{Command, parse_arguments};
 use excerpt::guard::{SimpleCommand, StandardInput, simple_commands};
 use excerpt::item::Kind;
 use excerpt::language::Language;
 use excerpt::uses;
 
 use crate::search_arguments::{SearchArguments, Searcher, read, searcher_of};
+use crate::uses_arguments::{UsesArguments, uses_arguments};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Program {
@@ -48,7 +48,6 @@ pub const USES_SUBCOMMAND: &str = "uses";
 const SEARCH_WORDS: [&str; 3] = ["rg", "grep", USES_SUBCOMMAND];
 const EXCERPT_PROGRAM: &str = "excerpt";
 const EXCERPT_WORDS: usize = 2;
-const EXPANSION_PLACEHOLDER: &str = "\0:1";
 const CURRENT_DIRECTORY: &str = ".";
 const PARENT_DIRECTORY: &str = "..";
 const PATH_SEPARATOR: char = '/';
@@ -165,43 +164,18 @@ fn searched_by(simple: &SimpleCommand) -> Option<Searched> {
 }
 
 fn uses_searched(words: &[Option<String>]) -> Option<Searched> {
-    let mut arguments = vec![USES_SUBCOMMAND.to_owned()];
-    for word in words {
-        let argument = word
-            .clone()
-            .unwrap_or_else(|| EXPANSION_PLACEHOLDER.to_owned());
-        arguments.push(argument);
-    }
-    assert!(
-        arguments.len() > words.len(),
-        "the subcommand leads the words"
-    );
-    let (name, paths) = match parse_arguments(&arguments) {
-        Ok(Command::Uses { name, paths, .. }) => (name, paths),
-        Ok(other) => unreachable!("a call opening with uses parses as uses: {other:?}"),
-        Err(_) => return None,
-    };
-    let pattern = expanded(name);
-    if let Some(text) = pattern.as_deref() {
+    let UsesArguments { name, paths } = uses_arguments(words)?;
+    if let Some(text) = name.as_deref() {
         if uses::parse(text).is_err() {
             return None;
         }
     }
-    let named: Vec<Option<String>> = paths.into_iter().map(expanded).collect();
-    assert!(!named.is_empty(), "a uses call walks at least one path");
+    assert!(!paths.is_empty(), "a uses call walks at least one path");
     Some(Searched {
         program: Program::Uses,
-        patterns: vec![pattern],
-        paths: named,
+        patterns: vec![name],
+        paths,
     })
-}
-
-fn expanded(argument: String) -> Option<String> {
-    if argument == EXPANSION_PLACEHOLDER {
-        None
-    } else {
-        Some(argument)
-    }
 }
 
 fn files_searched(searcher: Searcher, simple: &SimpleCommand) -> Option<SearchArguments> {

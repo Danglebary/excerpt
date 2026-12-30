@@ -891,15 +891,20 @@ mod given_paths_it_cannot_read {
 
 mod given_the_command_line {
     use super::*;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::process::Command;
 
     #[test]
     fn when_the_arguments_are_malformed_then_it_exits_64_pointing_at_the_help() {
         let scratch = Scratch::new();
 
-        let (code, _, stderr) = run(&scratch, &["find", "plan"]);
+        let (code, stdout, stderr) = run(&scratch, &["find", "plan"]);
 
         assert_eq!(code, EXIT_USAGE);
-        assert!(stderr.contains("`find` is not a command"), "{stderr}");
+        assert_eq!(stdout, "");
+        assert!(stderr.contains("'find'"), "{stderr}");
+        assert!(stderr.contains("--help"), "{stderr}");
     }
 
     #[test]
@@ -911,7 +916,61 @@ mod given_the_command_line {
 
             assert_eq!(code, EXIT_USAGE, "{command}");
             assert_eq!(stdout, "", "{command}");
-            assert!(stderr.contains("`--unknown`"), "{command}: {stderr}");
+            assert!(stderr.contains("'--unknown'"), "{command}: {stderr}");
+        }
+    }
+
+    #[test]
+    fn when_no_argument_is_given_then_it_exits_64_with_a_message() {
+        let scratch = Scratch::new();
+
+        let (code, stdout, stderr) = run(&scratch, &[]);
+
+        assert_eq!((code, stdout.as_str()), (EXIT_USAGE, ""));
+        assert!(stderr.contains("--help"), "{stderr}");
+    }
+
+    #[test]
+    fn when_an_argument_is_not_utf8_then_it_exits_64_with_a_message() {
+        let output = Command::new(env!("CARGO_BIN_EXE_excerpt"))
+            .arg("outline")
+            .arg(OsStr::from_bytes(b"\xff.rs"))
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(EXIT_USAGE));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.stdout.len(), 0);
+        assert!(stderr.contains("--help"), "{stderr}");
+    }
+
+    #[test]
+    fn when_asked_for_its_help_then_it_exits_0_printing_it() {
+        let scratch = Scratch::new();
+
+        for words in [["--help"], ["-h"], ["help"]] {
+            let (code, stdout, stderr) = run(&scratch, &words);
+
+            assert_eq!((code, stderr.as_str()), (0, ""), "{words:?}");
+            assert!(stdout.contains("Usage: excerpt"), "{words:?}: {stdout}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn when_its_help_or_version_cannot_be_written_then_it_exits_3() {
+        for word in ["--help", "--version"] {
+            let full = fs::OpenOptions::new()
+                .write(true)
+                .open("/dev/full")
+                .unwrap();
+            let status = Command::new(env!("CARGO_BIN_EXE_excerpt"))
+                .arg(word)
+                .stdout(full)
+                .status()
+                .unwrap();
+
+            assert_eq!(status.code(), Some(3), "{word}");
         }
     }
 
@@ -1311,6 +1370,26 @@ mod given_uses {
         assert_eq!(
             stdout,
             format!("run.rs:1-103 fn run\n   102\t    plan();\n{NO_TEXT_MATCH}\n")
+        );
+    }
+
+    #[test]
+    fn when_the_path_follows_two_hyphens_and_starts_with_one_then_the_next_command_runs_as_printed()
+    {
+        let scratch = Scratch::new();
+        let line_count = USES_LINES_MAX.checked_add(1).unwrap();
+        scratch.write("-x.rs", &calls(line_count));
+
+        let (code, stdout, stderr) = run(&scratch, &["uses", "plan", "--", "-x.rs"]);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        let last = stdout.lines().last().unwrap();
+        let next_command = last.strip_prefix(NEXT_PAGE_PREFIX).unwrap();
+
+        let (code, stdout, stderr) = run_in_shell(&scratch, next_command);
+        assert_eq!((code, stderr.as_str()), (0, ""));
+        assert_eq!(
+            stdout,
+            format!("-x.rs:1-103 fn run\n   102\t    plan();\n{NO_TEXT_MATCH}\n")
         );
     }
 
